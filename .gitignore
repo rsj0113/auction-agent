@@ -35,3 +35,6 @@ agent_inbox/aider/done/
 mobile/.vercel/
 mobile/dist/
 attachments/
+
+# 대용량 법원 사진 로컬 캐시 (GitHub 2GB 푸시 한도 초과 방지 — 기존 커밋된 사진은 유지)
+frontend/public/photos/

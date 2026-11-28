@@ -26,6 +26,102 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "auction_db.sqlite")
 OUTPUT_PATH = os.path.join(BASE_DIR, "mobile_feed.json")
 APP_OUTPUT_PATH = os.path.join(BASE_DIR, "mobile", "assets", "mobile_feed.json")
+PUBLIC_DATA_DIR = os.path.join(BASE_DIR, "mobile", "public", "data")
+PUBLIC_INDEX_PATH = os.path.join(PUBLIC_DATA_DIR, "feed_index.json")
+PUBLIC_DETAILS_DIR = os.path.join(PUBLIC_DATA_DIR, "details")
+SEED_ITEM_LIMIT = 40
+PINNED_SEED_CASES = ("2025타경104525",)
+
+
+def detail_shard_id(case_number: str) -> str:
+    """사건번호 → 64샤드 버킷('00'~'3f') 결정론적 FNV-1a 해시 (mobile/utils/feedLoader.ts와 동일)"""
+    h = 2166136261
+    for ch in case_number:
+        h ^= ord(ch)
+        h = (h * 16777619) & 0xFFFFFFFF
+    return f"{h & 0x3F:02x}"
+
+
+def build_slim_index_item(item: dict) -> dict:
+    """목록·카드·필터·지도·오늘의 추천용 경량 인덱스 레코드 (raw_court_data/대용량 AI 텍스트 제외)"""
+    ai = item.get("ai_analysis")
+    slim_ai = None
+    if isinstance(ai, dict):
+        slim_ai = {
+            "score": ai.get("score", 0),
+            "grade": ai.get("grade", ""),
+            "assumed_deposit": ai.get("assumed_deposit", 0),
+        }
+
+    onbid = item.get("onbid_info")
+    slim_onbid = None
+    if isinstance(onbid, dict):
+        slim_onbid = {
+            "cltr_no": onbid.get("cltr_no", ""),
+            "prpt_div": onbid.get("prpt_div", ""),
+            "reg_org_nm": onbid.get("reg_org_nm", ""),
+            "bid_status": onbid.get("bid_status", ""),
+            "annual_fee_str": onbid.get("annual_fee_str", ""),
+            "est_monthly_fee": onbid.get("est_monthly_fee", 0),
+            "est_monthly_fee_str": onbid.get("est_monthly_fee_str", ""),
+        }
+
+    return {
+        "case_number": item["case_number"],
+        "source_type": item.get("source_type", "auction"),
+        "source_badge": item.get("source_badge", "[경매]"),
+        "disposal_method": item.get("disposal_method", "매각"),
+        "onbid_info": slim_onbid,
+        "headline": item["headline"],
+        "safety_grade": item["safety_grade"],
+        "difficulty": item.get("difficulty", "INTERMEDIATE"),
+        "gap_amount": item.get("gap_amount", 0),
+        "gap_amount_str": item.get("gap_amount_str", ""),
+        "gap_short_str": item.get("gap_short_str", ""),
+        "ref_price_name": item.get("ref_price_name", "감정가"),
+        "market_price": item.get("market_price", 0),
+        "market_price_str": item.get("market_price_str", ""),
+        "summary_bullets": item.get("summary_bullets", []),
+        "card_tags": item.get("card_tags", []),
+        "min_bid": item.get("min_bid", 0),
+        "min_bid_str": item.get("min_bid_str", ""),
+        "appraisal": item.get("appraisal", 0),
+        "appraisal_str": item.get("appraisal_str", ""),
+        "discount_pct": item.get("discount_pct", 0),
+        "deposit_required": item.get("deposit_required", 0),
+        "deposit_required_str": item.get("deposit_required_str", ""),
+        "usage": item.get("usage", "기타"),
+        "area_pyeong": item.get("area_pyeong", 0),
+        "location": item.get("location", ""),
+        "short_location": item.get("short_location", ""),
+        "floor": item.get("floor", 1),
+        "failed_count": item.get("failed_count", 0),
+        "auction_date": item.get("auction_date", ""),
+        "d_day": item.get("d_day", ""),
+        "lat": item.get("lat"),
+        "lng": item.get("lng"),
+        "photo_url": item.get("photo_url", ""),
+        "photo_source": item.get("photo_source", "stock"),
+        "photo_source_label": item.get("photo_source_label", ""),
+        "ai_analysis": slim_ai,
+        "rental_estimate": item.get("rental_estimate"),
+        "yield_tier": item.get("yield_tier", "NONE"),
+        "court_name": item.get("court_name", ""),
+    }
+
+
+def build_detail_payload(item: dict) -> dict:
+    """상세 화면 지연 로드용 페이로드 (64샤드 details/<bucket>.json 저장)"""
+    return {
+        "case_number": item["case_number"],
+        "photos": item.get("photos", []),
+        "ai_analysis": item.get("ai_analysis"),
+        "bid_history": item.get("bid_history", []),
+        "area_winning_stats": item.get("area_winning_stats"),
+        "raw_court_data": item.get("raw_court_data"),
+        "onbid_info": item.get("onbid_info"),
+        "rental_estimate": item.get("rental_estimate"),
+    }
 
 MALSO_KEYWORDS = ("근저당", "저당", "가압류", "압류", "담보가등기", "경매개시", "전세권")
 
@@ -1551,7 +1647,7 @@ def main():
     )
     win_stat_cnt = sum(1 for i in items if i.get("area_winning_stats"))
 
-    meta = {
+    meta_header = {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "total_count": len(items),
         "auction_count": auction_cnt,
@@ -1566,22 +1662,54 @@ def main():
         "low_yield_count": low_yield_cnt,
         "capital_gain_count": capital_gain_cnt,
         "area_stats_matched_count": win_stat_cnt,
-        "items": items,
     }
 
+    # 1. 루트 전체 백업 JSON (백엔드·스크립트 참조용)
+    full_meta = {**meta_header, "items": items}
     with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
+        json.dump(full_meta, f, ensure_ascii=False, separators=(",", ":"))
 
+    # 2. 8단계: 목록 경량 인덱스(mobile/public/data/feed_index.json) + 64샤드 상세 JSON 분리
+    os.makedirs(PUBLIC_DETAILS_DIR, exist_ok=True)
+    slim_items = [build_slim_index_item(it) for it in items]
+    index_meta = {**meta_header, "items": slim_items}
+    with open(PUBLIC_INDEX_PATH, "w", encoding="utf-8") as f:
+        json.dump(index_meta, f, ensure_ascii=False, separators=(",", ":"))
+
+    shards: dict[str, dict[str, dict]] = {f"{i:02x}": {} for i in range(64)}
+    for it in items:
+        sid = detail_shard_id(it["case_number"])
+        shards[sid][it["case_number"]] = build_detail_payload(it)
+    for sid, bucket_map in shards.items():
+        with open(os.path.join(PUBLIC_DETAILS_DIR, f"{sid}.json"), "w", encoding="utf-8") as f:
+            json.dump(bucket_map, f, ensure_ascii=False, separators=(",", ":"))
+
+    # 3. JS 번들 초경량 시드(mobile/assets/mobile_feed.json: 핀 + 고수익/실사진 상위 40건)
+    pinned_first = [it for it in items if it["case_number"] in PINNED_SEED_CASES]
+    pinned_ids = {it["case_number"] for it in pinned_first}
+    rest_ranked = sorted(
+        [it for it in items if it["case_number"] not in pinned_ids and it.get("source_type") != "onbid_lease"],
+        key=lambda x: (
+            0 if x.get("yield_tier") == "HIGH" else (1 if x.get("yield_tier") == "MID" else 2),
+            0 if x.get("photo_source") == "court" else (1 if x.get("photo_source") == "streetview" else 2),
+            -(x.get("discount_pct") or 0),
+        ),
+    )
+    seed_items = [build_slim_index_item(it) for it in (pinned_first + rest_ranked[: max(0, SEED_ITEM_LIMIT - len(pinned_first))])]
+    seed_meta = {**meta_header, "items": seed_items}
     os.makedirs(os.path.dirname(APP_OUTPUT_PATH), exist_ok=True)
     with open(APP_OUTPUT_PATH, "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
+        json.dump(seed_meta, f, ensure_ascii=False, separators=(",", ":"))
 
-    print(f"✅ mobile_feed.json 생성 완료: 총 {len(items)}건 (경매 {auction_cnt} · 공매 매각 {onbid_sale_cnt} · 공매 임대 {onbid_lease_cnt})")
+    idx_kb = round(os.path.getsize(PUBLIC_INDEX_PATH) / 1024, 1)
+    seed_kb = round(os.path.getsize(APP_OUTPUT_PATH) / 1024, 1)
+
+    print(f"✅ 피드 분리 생성 완료: 총 {len(items)}건 (경매 {auction_cnt} · 공매 매각 {onbid_sale_cnt} · 공매 임대 {onbid_lease_cnt})")
     print(f"   🟢 초급(GREEN): {green_cnt}건 | 🟡 중급(YELLOW): {yellow_cnt}건 | 🔴 고수(RED): {red_cnt}건")
     print(f"   🔥 수익률 구분: 고수익(8%↑) {high_yield_cnt}건 | 중수익(5~8%) {mid_yield_cnt}건 | 저수익(<5%) {low_yield_cnt}건 | 일반·시세차익 {capital_gain_cnt}건")
     print(f"   📊 인근 전월세 매칭: {rental_cnt}건 | 🏆 인근 낙찰통계 매칭: {win_stat_cnt}건")
-    print(f"   저장 경로 1: {OUTPUT_PATH}")
-    print(f"   저장 경로 2: {APP_OUTPUT_PATH}")
+    print(f"   📦 경량 인덱스: {PUBLIC_INDEX_PATH} ({idx_kb} KB) | 64샤드 상세: {PUBLIC_DETAILS_DIR}/00~3f.json")
+    print(f"   ⚡ 번들 시드({len(seed_items)}건): {APP_OUTPUT_PATH} ({seed_kb} KB)")
 
     print("\n📋 [샘플 3건 미리보기]")
     for idx, sample in enumerate(items[:3], 1):

@@ -235,7 +235,27 @@ export default function WebAuctionMap({
     };
   }, []);
 
-  // 2. items 변경 시 마커 일괄 렌더링 (167건 등 전체 lat/lng)
+  // 8단계 대용량 최적화: 지도 마커는 고수익·할인율 상위 300건 우선 표시 (5,000건+ 렉 방지)
+  const MAX_MAP_MARKERS = 300;
+  const visibleMapItems = React.useMemo(() => {
+    const valid = items.filter(
+      (i) =>
+        typeof i.lat === 'number' &&
+        typeof i.lng === 'number' &&
+        Number.isFinite(i.lat) &&
+        Number.isFinite(i.lng)
+    );
+    if (valid.length <= MAX_MAP_MARKERS) return valid;
+    const ranked = [...valid].sort((a, b) => {
+      const ya = a.rental_estimate?.annual_yield_pct ?? -1;
+      const yb = b.rental_estimate?.annual_yield_pct ?? -1;
+      if (ya !== yb) return yb - ya;
+      return (b.discount_pct || 0) - (a.discount_pct || 0);
+    });
+    return ranked.slice(0, MAX_MAP_MARKERS);
+  }, [items]);
+
+  // 2. visibleMapItems 변경 시 마커 일괄 렌더링
   useEffect(() => {
     if (!isReady || !window.L || !mapInstanceRef.current || !markersLayerRef.current) return;
 
@@ -248,7 +268,7 @@ export default function WebAuctionMap({
 
     const boundsCoords: [number, number][] = [];
 
-    items.forEach((item) => {
+    visibleMapItems.forEach((item) => {
       if (typeof item.lat !== 'number' || typeof item.lng !== 'number') return;
       if (!Number.isFinite(item.lat) || !Number.isFinite(item.lng)) return;
 
@@ -310,7 +330,7 @@ export default function WebAuctionMap({
         map.fitBounds(bounds, { padding: [36, 36], maxZoom: 13 });
       } catch {}
     }
-  }, [items, isReady]);
+  }, [visibleMapItems, isReady]);
 
   // 3. 선택된 매물 변경 시 마커 하이라이트만 가볍게 갱신
   useEffect(() => {
@@ -368,8 +388,16 @@ export default function WebAuctionMap({
       {/* 좌상단 매물 수 · 난이도 범례 배지 */}
       <View style={styles.topOverlay} pointerEvents="box-none">
         <View style={styles.countPill}>
-          <Text style={styles.countPillText}>📍 지도 매물 {items.length}건</Text>
-          <Text style={styles.legendText}>🟢 초급 · 🟡 중급 · 🔴 고수</Text>
+          <Text style={styles.countPillText}>
+            {items.length > MAX_MAP_MARKERS
+              ? `📍 지도 상위 ${visibleMapItems.length}건 (전체 ${items.length.toLocaleString()}건)`
+              : `📍 지도 매물 ${visibleMapItems.length.toLocaleString()}건`}
+          </Text>
+          <Text style={styles.legendText}>
+            {items.length > MAX_MAP_MARKERS
+              ? '🔥 고수익 우선 · 필터/검색으로 좁혀보세요'
+              : '🔥 고수익 · 🟢 초급 · 🟡 중급 · 🔴 고수'}
+          </Text>
         </View>
 
         {isReady && items.length > 0 && (

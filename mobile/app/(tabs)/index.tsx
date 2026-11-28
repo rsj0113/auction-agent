@@ -10,6 +10,7 @@ import {
   Platform,
   Modal,
   Pressable,
+  TextInput,
   useWindowDimensions,
   NativeSyntheticEvent,
   NativeScrollEvent,
@@ -19,6 +20,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import { FeedItem } from '../../types/feed';
 import { useFavorites } from '../../context/FavoritesContext';
+import { useFeed } from '../../context/FeedContext';
 import WebAuctionMap from '../../components/WebAuctionMap';
 import { formatDDayLabel } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, getSourceType, isOnbidLease } from '../../utils/sourceBadge';
@@ -44,7 +46,8 @@ if (Platform.OS !== 'web') {
   }
 }
 
-const feedData = require('../../assets/mobile_feed.json');
+// 8단계: 전체 목록은 FeedContext(/data/feed_index.json 또는 Supabase)에서 경량 비동기 로드
+const LIST_PAGE_SIZE = 40;
 
 type FilterType =
   | 'all'
@@ -132,13 +135,15 @@ export default function FeedScreen() {
   const [activeYieldFilter, setActiveYieldFilter] = useState<YieldFilterType>('all');
   const [activeEquityFilter, setActiveEquityFilter] = useState<EquityFilterType>('all');
   const [sortMode, setSortMode] = useState<SortMode>('yield_desc');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState(LIST_PAGE_SIZE);
   const [activeCardIndex, setActiveCardIndex] = useState(0);
   const [selectedMapItem, setSelectedMapItem] = useState<FeedItem | null>(null);
 
   const cardListRef = useRef<FlatList<FeedItem>>(null);
   const mapRef = useRef<any>(null);
 
-  const items: FeedItem[] = feedData.items || [];
+  const { items, isLoadingFull } = useFeed();
 
   // '오늘의 추천' 엄선 TOP 12 큐레이션
   const curatedItems = useMemo(() => buildCuratedTopItems(items, 12), [items]);
@@ -307,10 +312,15 @@ export default function FeedScreen() {
     return items.filter((it) => !isOnbidLease(it) && getYieldTier(it) === 'HIGH').length;
   }, [items]);
 
-  // '전체 탐색' & '동네 지도'용 필터링 + 정렬 적용 목록
+  // '전체 탐색' & '동네 지도'용 필터링 + 검색 + 정렬 적용 목록
   const filteredItems = useMemo(() => {
     const isPriceFilter = activeFilter === 'budget_small' || activeFilter === 'budget_mid';
+    const q = searchQuery.trim().toLowerCase();
     const filtered = sourceScopedItems.filter((item) => {
+      if (q) {
+        const hay = `${item.location} ${item.short_location} ${item.headline} ${item.case_number} ${item.usage} ${item.court_name || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       if (isPriceFilter && isOnbidLease(item)) return false;
       if (activeUsageFilter !== 'all' && item.usage !== activeUsageFilter) return false;
 
@@ -388,7 +398,26 @@ export default function FeedScreen() {
     activeYieldFilter,
     activeEquityFilter,
     sortMode,
+    searchQuery,
   ]);
+
+  useEffect(() => {
+    setVisibleCount(LIST_PAGE_SIZE);
+  }, [
+    activeSourceFilter,
+    activeFilter,
+    activeUsageFilter,
+    activeYieldSegment,
+    activeYieldFilter,
+    activeEquityFilter,
+    sortMode,
+    searchQuery,
+  ]);
+
+  const paginatedListItems = useMemo(
+    () => filteredItems.slice(0, visibleCount),
+    [filteredItems, visibleCount]
+  );
 
   const handleSourceFilterChange = (src: SourceFilterType) => {
     setActiveSourceFilter(src);
@@ -1039,9 +1068,40 @@ export default function FeedScreen() {
         </View>
       </View>
 
-      {/* 2. 상단 필터 바 ('전체 탐색' & '동네 지도': 수익률 구분 + 거래유형 + 용도 + 세부 조건 교차 필터링) */}
+      {/* 2. 상단 필터 바 ('전체 탐색' & '동네 지도': 검색 + 수익률 구분 + 거래유형 + 용도 + 세부 조건 교차 필터링) */}
       {!isLookbook && (
         <View style={styles.filterBar}>
+          {/* 검색창 (5,000건+ 대용량 대응: 동네 · 단지명 · 사건번호 즉시 검색) */}
+          <View style={styles.searchRow}>
+            <View style={styles.searchInputWrap}>
+              <Text style={styles.searchIcon}>🔍</Text>
+              <TextInput
+                style={styles.searchInput}
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="동네, 단지명, 사건번호 검색 (예: 강남, 분당, 2025타경)"
+                placeholderTextColor="#94A3B8"
+                returnKeyType="search"
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              {searchQuery.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => setSearchQuery('')}
+                  style={styles.searchClearBtn}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Text style={styles.searchClearText}>✕</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            {isLoadingFull && (
+              <View style={styles.syncPill}>
+                <Text style={styles.syncPillText}>전체 불러오는 중…</Text>
+              </View>
+            )}
+          </View>
+
           {/* 0행 (매각 전용, 최상단 핵심 정체성): 수익률 높은 매물 vs 일반·시세차익 매물 구분 세그먼트 */}
           {activeSourceFilter !== 'onbid_lease' && (
             <ScrollView
@@ -1314,7 +1374,7 @@ export default function FeedScreen() {
       {/* 3. 메인 뷰 */}
       {viewMode === 'list' && (
         <FlatList
-          data={filteredItems}
+          data={paginatedListItems}
           keyExtractor={(item) => item.case_number}
           renderItem={renderListItem}
           contentContainerStyle={styles.listContent}
@@ -1322,6 +1382,32 @@ export default function FeedScreen() {
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={7}
+          onEndReached={() => {
+            if (visibleCount < filteredItems.length) {
+              setVisibleCount((prev) => Math.min(filteredItems.length, prev + LIST_PAGE_SIZE));
+            }
+          }}
+          onEndReachedThreshold={0.4}
+          ListFooterComponent={
+            visibleCount < filteredItems.length ? (
+              <TouchableOpacity
+                style={styles.loadMoreBtn}
+                activeOpacity={0.8}
+                onPress={() =>
+                  setVisibleCount((prev) => Math.min(filteredItems.length, prev + LIST_PAGE_SIZE))
+                }
+              >
+                <Text style={styles.loadMoreBtnText}>
+                  매물 더 보기 ({paginatedListItems.length.toLocaleString()} /{' '}
+                  {filteredItems.length.toLocaleString()}건)
+                </Text>
+              </TouchableOpacity>
+            ) : filteredItems.length > 0 ? (
+              <Text style={styles.listEndText}>
+                총 {filteredItems.length.toLocaleString()}건 모두 확인했어요
+              </Text>
+            ) : undefined
+          }
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
               <Text style={{ fontSize: 40, marginBottom: 12 }}>🔍</Text>
@@ -2400,6 +2486,80 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '800',
     color: '#166534',
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    gap: 8,
+  },
+  searchInputWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    height: 38,
+    gap: 6,
+  },
+  searchIcon: {
+    fontSize: 14,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13,
+    color: '#0F172A',
+    paddingVertical: 0,
+  },
+  searchClearBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchClearText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#475569',
+  },
+  syncPill: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  syncPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1D4ED8',
+  },
+  loadMoreBtn: {
+    marginTop: 4,
+    marginBottom: 16,
+    paddingVertical: 13,
+    borderRadius: 14,
+    backgroundColor: '#1C1917',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loadMoreBtnText: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  listEndText: {
+    textAlign: 'center',
+    fontSize: 12,
+    color: '#94A3B8',
+    fontWeight: '600',
+    paddingVertical: 14,
   },
   usageChip: {
     paddingHorizontal: 13,

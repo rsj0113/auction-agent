@@ -11,6 +11,7 @@ import {
   Modal,
   Pressable,
   TextInput,
+  ActivityIndicator,
   Platform,
   useWindowDimensions,
   NativeSyntheticEvent,
@@ -20,12 +21,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { FeedItem, TenantRecord } from '../../types/feed';
 import { useFavorites } from '../../context/FavoritesContext';
+import { useFeed } from '../../context/FeedContext';
+import { fetchItemDetail } from '../../utils/feedLoader';
 import { formatDDayLabel } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, isOnbidItem, isOnbidLease } from '../../utils/sourceBadge';
 import { isFreePreviewCase } from '../../utils/curation';
 import { getBangGongjeInfo, getYieldTierMeta } from '../../utils/investmentMetrics';
-
-const feedData = require('../../assets/mobile_feed.json');
 
 type LoanPreset = 'normal' | 'first_home' | 'conservative';
 type TargetYieldMode = '6' | '8' | '10' | 'custom';
@@ -194,8 +195,34 @@ export default function DetailScreen() {
   const photoScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const caseNumber = decodeURIComponent(id || '');
-  const items: FeedItem[] = feedData.items || [];
-  const item = items.find((i) => i.case_number === caseNumber);
+  const { items, isLoadingFull } = useFeed();
+  const baseItem = useMemo(
+    () => items.find((i) => i.case_number === caseNumber),
+    [items, caseNumber]
+  );
+  const [hydratedDetail, setHydratedDetail] = useState<FeedItem | null>(null);
+  const [isDetailLoading, setIsDetailLoading] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setHydratedDetail(null);
+    if (!caseNumber) return;
+    setIsDetailLoading(true);
+    fetchItemDetail(caseNumber, baseItem)
+      .then((merged) => {
+        if (!cancelled && merged) {
+          setHydratedDetail(merged);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsDetailLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [caseNumber, baseItem]);
+
+  const item = hydratedDetail || baseItem;
 
   // 보증금/월세(만원) 입력값 — 인근 시세 매칭 시 자동 프리필, 미매칭 시 참고 입력값 제공
   const defaultDepositMan = useMemo(() => {
@@ -446,6 +473,18 @@ export default function DetailScreen() {
   }, [item, equityCalc, targetYieldMode, customYieldInput, depositManInput, monthlyRentManInput]);
 
   if (!item || !equityCalc) {
+    if (isLoadingFull || isDetailLoading) {
+      return (
+        <SafeAreaView style={styles.container}>
+          <View style={styles.centerBox}>
+            <ActivityIndicator size="large" color="#1C1917" />
+            <Text style={[styles.errorText, { marginTop: 12, color: '#57534E' }]}>
+              매물 정보를 불러오는 중...
+            </Text>
+          </View>
+        </SafeAreaView>
+      );
+    }
     return (
       <SafeAreaView style={styles.container}>
         <View style={styles.centerBox}>

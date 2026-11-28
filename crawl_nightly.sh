@@ -27,6 +27,10 @@ cd "$SCRIPT_DIR"
 
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') 맞춤형 정기 크롤링 시작 ===" >> "$LOG"
 
+# 0단: 수도권 16개 법원 진행 물건 전수 고속 스캔 (5,000건+ 커버리지 확보)
+echo "[수도권 전수 스캔] $(date '+%H:%M:%S') fast_metro_scanner.py 실행" >> "$LOG"
+$PYTHON core/fast_metro_scanner.py --scope metro --max-per-court 600 >> "$LOG" 2>&1 || echo "[경고] 수도권 전수 스캔 일부 오류 (계속 진행)" >> "$LOG"
+
 # 일반 매물: 수도권(서울·경기·인천) 종류별(아파트:0201, 오피스텔:0205, 다세대/빌라:0204) 각 법원당 최대 150개씩 수집
 # (auto_crawling.py는 case_number 기준 ON CONFLICT DO UPDATE라 중복이 쌓이지 않음)
 for region in "서울" "경기" "인천"; do
@@ -68,14 +72,17 @@ $PYTHON core/court_results_scraper.py --courts "서울중앙지방법원,성남�
 echo "[정리] $(date '+%H:%M:%S') 30일 이상 지난 만료/종결 매물 안전 정리" >> "$LOG"
 $PYTHON cleanup_db.py --days 30 >> "$LOG" 2>&1 || echo "[경고] DB 정리 일부 오류 (계속 진행)" >> "$LOG"
 
-# 3. 모바일 앱·웹 피드 재생성 → 변경분 git commit/push → mobile/ (easy-auction-web) Vercel 프로덕션 자동 재배포
+# 3. 모바일 앱·웹 분리 피드 재생성 → (선택) Supabase 동기화 → 변경분 git commit/push → easy-auction-web Vercel 자동 재배포
 echo "[모바일 피드] $(date '+%H:%M:%S') export_mobile_feed.py 실행" >> "$LOG"
 $PYTHON export_mobile_feed.py >> "$LOG" 2>&1
 
-FEED_CHANGED="$(git status --porcelain mobile_feed.json mobile/assets/mobile_feed.json || true)"
+echo "[Supabase 동기화] $(date '+%H:%M:%S') core/supabase_sync.py 실행 (키 설정 시 자동 반영)" >> "$LOG"
+$PYTHON core/supabase_sync.py >> "$LOG" 2>&1 || echo "[경고] Supabase 동기화 스킵/오류 (계속 진행)" >> "$LOG"
+
+FEED_CHANGED="$(git status --porcelain mobile_feed.json mobile/assets/mobile_feed.json mobile/public/data/ || true)"
 if [[ -n "$FEED_CHANGED" ]]; then
     echo "[Git] $(date '+%H:%M:%S') 모바일 피드 변경 감지 → 커밋 및 푸시" >> "$LOG"
-    git add mobile_feed.json mobile/assets/mobile_feed.json >> "$LOG" 2>&1
+    git add mobile_feed.json mobile/assets/mobile_feed.json mobile/public/data/ >> "$LOG" 2>&1
     git commit -m "chore(feed): 야간 정기 크롤링 모바일 피드 자동 갱신 ($(date '+%Y-%m-%d %H:%M'))" >> "$LOG" 2>&1 || true
     git push origin main >> "$LOG" 2>&1 || echo "[경고] git push 실패 (로컬 커밋 유지)" >> "$LOG"
 else
