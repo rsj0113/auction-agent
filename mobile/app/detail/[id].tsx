@@ -1247,18 +1247,18 @@ export default function DetailScreen() {
                 </View>
 
                 {/* 소멸 권리 vs 인수 권리 */}
-                {(ai.extinguished_rights.length > 0 || ai.retained_rights.length > 0) && (
+                {((ai.extinguished_rights?.length ?? 0) > 0 || (ai.retained_rights?.length ?? 0) > 0) && (
                   <View style={styles.rightsCompareBox}>
                     <View style={styles.rightsCompareRow}>
                       <Text style={styles.rightsCompareTagGreen}>소멸</Text>
                       <Text style={styles.rightsCompareText}>
-                        {ai.extinguished_rights.join(', ') || '말소기준권리 이하 소멸'}
+                        {(ai.extinguished_rights ?? []).join(', ') || '말소기준권리 이하 소멸'}
                       </Text>
                     </View>
                     <View style={styles.rightsCompareRow}>
                       <Text
                         style={
-                          ai.retained_rights.length > 0 && ai.retained_rights[0] !== '없음'
+                          (ai.retained_rights?.length ?? 0) > 0 && ai.retained_rights?.[0] !== '없음'
                             ? styles.rightsCompareTagRed
                             : styles.rightsCompareTagGray
                         }
@@ -1266,27 +1266,27 @@ export default function DetailScreen() {
                         인수
                       </Text>
                       <Text style={styles.rightsCompareText}>
-                        {ai.retained_rights.join(', ') || '없음'}
+                        {(ai.retained_rights ?? []).join(', ') || '없음'}
                       </Text>
                     </View>
                   </View>
                 )}
 
                 {/* 핵심 포인트 & 리스크 */}
-                {ai.key_points.length > 0 && (
+                {(ai.key_points?.length ?? 0) > 0 && (
                   <View style={styles.pointBlock}>
                     <Text style={styles.pointBlockTitle}>✅ 핵심 투자 포인트</Text>
-                    {ai.key_points.map((pt, idx) => (
+                    {(ai.key_points ?? []).map((pt, idx) => (
                       <Text key={idx} style={styles.pointText}>
                         • {pt}
                       </Text>
                     ))}
                   </View>
                 )}
-                {ai.risks.length > 0 && (
+                {(ai.risks?.length ?? 0) > 0 && (
                   <View style={styles.pointBlock}>
                     <Text style={styles.pointBlockTitle}>⚠️ 체크해야 할 리스크</Text>
-                    {ai.risks.map((rk, idx) => (
+                    {(ai.risks ?? []).map((rk, idx) => (
                       <Text key={idx} style={styles.riskText}>
                         • {rk}
                       </Text>
