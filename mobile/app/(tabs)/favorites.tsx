@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   StyleSheet,
   View,
@@ -7,21 +7,189 @@ import {
   TouchableOpacity,
   Image,
   SafeAreaView,
+  Modal,
+  Pressable,
+  TextInput,
+  Platform,
+  ActivityIndicator,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { FeedItem } from '../../types/feed';
 import { useFavorites } from '../../context/FavoritesContext';
-import { formatDDayLabel } from '../../utils/formatDDay';
+import { useFeed } from '../../context/FeedContext';
+import { formatSaleDateChip } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, isOnbidLease } from '../../utils/sourceBadge';
 import { markAppNavigation } from '../../utils/browseState';
 
 export default function FavoritesScreen() {
   const router = useRouter();
-  const { favorites, toggleFavorite } = useFavorites();
+  const { items: allFeedItems } = useFeed();
+  const {
+    favorites,
+    toggleFavorite,
+    cloudAvailable,
+    authSession,
+    isSyncing,
+    sendLoginCode,
+    confirmLoginCode,
+    signOutAccount,
+    syncNow,
+    exportSyncCode,
+    importSyncCode,
+  } = useFavorites();
+
+  // 기기 간 동기화 코드 모달
+  const [syncModalVisible, setSyncModalVisible] = useState(false);
+  const [syncInput, setSyncInput] = useState('');
+  const [syncFeedback, setSyncFeedback] = useState('');
+
+  // Supabase 이메일 OTP 로그인 모달 (클라우드 연결 시)
+  const [authModalVisible, setAuthModalVisible] = useState(false);
+  const [authEmail, setAuthEmail] = useState('');
+  const [authOtp, setAuthOtp] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMessage, setAuthMessage] = useState('');
+
+  const handleCopySyncCode = async () => {
+    const code = exportSyncCode();
+    if (!code) {
+      setSyncFeedback('아직 찜한 매물이 없어 동기화 코드를 만들 수 없어요.');
+      return;
+    }
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(code);
+        setSyncFeedback(`복사 완료! (${favorites.length}건) 다른 기기에서 '코드 불러오기'에 붙여넣으세요.`);
+        return;
+      } catch {}
+    }
+    setSyncInput(code);
+    setSyncFeedback('아래 코드를 전체 선택해 복사한 뒤 다른 기기에서 불러오세요.');
+  };
+
+  const handleImportSyncCode = async () => {
+    const res = await importSyncCode(syncInput, allFeedItems);
+    if (res.added > 0) {
+      setSyncFeedback(`✅ ${res.added}건의 관심 매물을 불러왔어요! (총 ${res.total}건)`);
+      setSyncInput('');
+    } else {
+      setSyncFeedback('새로 추가할 매물이 없거나 유효한 동기화 코드가 아닙니다.');
+    }
+  };
+
+  const handleSendOtp = async () => {
+    setAuthBusy(true);
+    setAuthMessage('');
+    const res = await sendLoginCode(authEmail);
+    setAuthBusy(false);
+    if (res.ok) {
+      setOtpSent(true);
+      setAuthMessage('이메일로 6자리 인증번호를 보냈어요.');
+    } else {
+      setAuthMessage(res.error || '인증번호 발송에 실패했습니다.');
+    }
+  };
+
+  const handleVerifyOtp = async () => {
+    setAuthBusy(true);
+    setAuthMessage('');
+    const res = await confirmLoginCode(authEmail, authOtp);
+    setAuthBusy(false);
+    if (res.ok) {
+      setAuthModalVisible(false);
+      setOtpSent(false);
+      setAuthOtp('');
+      setAuthMessage('');
+    } else {
+      setAuthMessage(res.error || '인증번호 확인에 실패했습니다.');
+    }
+  };
+
+  const renderSyncHeader = () => (
+    <View style={styles.headerBlock}>
+      {/* 11단계: 유저별 계정 & 기기 간 관심매물 동기화 바 */}
+      <View style={styles.syncCard}>
+        <View style={styles.syncTopRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.syncTitle}>
+              {authSession
+                ? `☁️ ${authSession.email}`
+                : cloudAvailable
+                ? '☁️ 계정 로그인으로 기기 간 자동 동기화'
+                : '🔄 기기 간 관심 매물 동기화'}
+            </Text>
+            <Text style={styles.syncSub}>
+              {authSession
+                ? isSyncing
+                  ? '클라우드와 관심 매물을 동기화하는 중...'
+                  : '아이폰·PC 어디서나 찜 목록이 자동 연동돼요.'
+                : cloudAvailable
+                ? '이메일 인증 한 번으로 폰·PC 찜 목록을 자동 동기화해요.'
+                : '아이폰 ↔ PC 이동 시 동기화 코드로 1초 만에 찜 목록을 옮길 수 있어요.'}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.syncActionsRow}>
+          {cloudAvailable && !authSession && (
+            <TouchableOpacity
+              style={styles.syncPrimaryBtn}
+              onPress={() => {
+                setAuthMessage('');
+                setAuthModalVisible(true);
+              }}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.syncPrimaryBtnText}>이메일 로그인</Text>
+            </TouchableOpacity>
+          )}
+          {cloudAvailable && authSession && (
+            <>
+              <TouchableOpacity
+                style={styles.syncPrimaryBtn}
+                onPress={syncNow}
+                disabled={isSyncing}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.syncPrimaryBtnText}>
+                  {isSyncing ? '동기화 중...' : '지금 동기화'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.syncSecondaryBtn}
+                onPress={signOutAccount}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.syncSecondaryBtnText}>로그아웃</Text>
+              </TouchableOpacity>
+            </>
+          )}
+          <TouchableOpacity
+            style={styles.syncSecondaryBtn}
+            onPress={() => {
+              setSyncFeedback('');
+              setSyncModalVisible(true);
+            }}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.syncSecondaryBtnText}>📋 코드 백업 · 복원</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {favorites.length > 0 && (
+        <Text style={styles.headerCount}>
+          총 <Text style={{ color: '#2563eb', fontWeight: '800' }}>{favorites.length}건</Text>의 찜한 매물
+        </Text>
+      )}
+    </View>
+  );
 
   const renderItem = ({ item }: { item: FeedItem }) => {
     const sourceMeta = getSourceBadgeMeta(item);
     const lease = isOnbidLease(item);
+    const saleChip = formatSaleDateChip(item, { includeTime: false });
 
     return (
       <TouchableOpacity
@@ -62,7 +230,9 @@ export default function FavoritesScreen() {
                 </View>
               )}
             </View>
-            <Text style={styles.dDay}>{formatDDayLabel(item.d_day)}</Text>
+            <Text style={styles.dDay} numberOfLines={1}>
+              {saleChip.label}
+            </Text>
           </View>
 
           <Text style={styles.headline} numberOfLines={1}>
@@ -113,13 +283,7 @@ export default function FavoritesScreen() {
         renderItem={renderItem}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
-        ListHeaderComponent={
-          favorites.length > 0 ? (
-            <Text style={styles.headerCount}>
-              총 <Text style={{ color: '#2563eb', fontWeight: '800' }}>{favorites.length}건</Text>의 찜한 매물
-            </Text>
-          ) : undefined
-        }
+        ListHeaderComponent={renderSyncHeader}
         ListEmptyComponent={
           <View style={styles.emptyBox}>
             <Text style={{ fontSize: 48, marginBottom: 16 }}>⭐</Text>
@@ -130,6 +294,106 @@ export default function FavoritesScreen() {
           </View>
         }
       />
+
+      {/* 동기화 코드 백업 · 복원 모달 */}
+      <Modal
+        visible={syncModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSyncModalVisible(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setSyncModalVisible(false)}>
+          <Pressable style={styles.modalCard} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.modalHeaderRow}>
+              <Text style={styles.modalTitle}>🔄 관심 매물 기기 간 동기화</Text>
+              <TouchableOpacity onPress={() => setSyncModalVisible(false)} style={styles.modalCloseBtn}>
+                <Text style={styles.modalCloseText}>✕</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.modalDesc}>
+              현재 찜한 매물({favorites.length}건)을 코드로 복사해 다른 기기에서 붙여넣으면 목록이 합쳐집니다.
+            </Text>
+            <TouchableOpacity style={styles.modalPrimaryBtn} onPress={handleCopySyncCode} activeOpacity={0.85}>
+              <Text style={styles.modalPrimaryBtnText}>📤 내 찜 목록 동기화 코드 복사</Text>
+            </TouchableOpacity>
+
+            <View style={styles.modalDivider} />
+
+            <Text style={styles.modalSubLabel}>다른 기기에서 복사한 코드 불러오기</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={syncInput}
+              onChangeText={setSyncInput}
+              placeholder="EBFAV1:2025타경104525,2025타경478"
+              placeholderTextColor="#94a3b8"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <TouchableOpacity style={styles.modalImportBtn} onPress={handleImportSyncCode} activeOpacity={0.85}>
+              <Text style={styles.modalImportBtnText}>📥 코드 불러오기 (기존 찜과 병합)</Text>
+            </TouchableOpacity>
+
+            {!!syncFeedback && <Text style={styles.modalFeedback}>{syncFeedback}</Text>}
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Supabase 이메일 OTP 로그인 모달 */}
+      <Modal
+        visible={authModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAuthModalVisible(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setAuthModalVisible(false)}>
+          <Pressable style={styles.modalCard} onPress={(e) => e.stopPropagation()}>
+            <View style={styles.modalHeaderRow}>
+              <Text style={styles.modalTitle}>☁️ 이메일로 간편 로그인</Text>
+              <TouchableOpacity onPress={() => setAuthModalVisible(false)} style={styles.modalCloseBtn}>
+                <Text style={styles.modalCloseText}>✕</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.modalDesc}>
+              비밀번호 없이 이메일 인증번호(6자리)만으로 폰·PC 관심 매물을 실시간 동기화합니다.
+            </Text>
+            <TextInput
+              style={styles.modalInput}
+              value={authEmail}
+              onChangeText={setAuthEmail}
+              placeholder="name@example.com"
+              placeholderTextColor="#94a3b8"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            {otpSent && (
+              <TextInput
+                style={styles.modalInput}
+                value={authOtp}
+                onChangeText={setAuthOtp}
+                placeholder="6자리 인증번호 입력"
+                placeholderTextColor="#94a3b8"
+                keyboardType="number-pad"
+              />
+            )}
+            <TouchableOpacity
+              style={styles.modalPrimaryBtn}
+              onPress={otpSent ? handleVerifyOtp : handleSendOtp}
+              disabled={authBusy}
+              activeOpacity={0.85}
+            >
+              {authBusy ? (
+                <ActivityIndicator color="#ffffff" size="small" />
+              ) : (
+                <Text style={styles.modalPrimaryBtnText}>
+                  {otpSent ? '인증 완료하고 동기화 시작' : '인증번호 받기'}
+                </Text>
+              )}
+            </TouchableOpacity>
+            {!!authMessage && <Text style={styles.modalFeedback}>{authMessage}</Text>}
+          </Pressable>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -143,11 +407,67 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 12,
   },
+  headerBlock: {
+    gap: 10,
+    marginBottom: 4,
+  },
+  syncCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    gap: 10,
+  },
+  syncTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  syncTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0f172a',
+  },
+  syncSub: {
+    fontSize: 12,
+    color: '#64748b',
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  syncActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  syncPrimaryBtn: {
+    backgroundColor: '#1C1917',
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  syncPrimaryBtnText: {
+    color: '#ffffff',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  syncSecondaryBtn: {
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  syncSecondaryBtnText: {
+    color: '#1e293b',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
   headerCount: {
     fontSize: 14,
     color: '#64748b',
     fontWeight: '600',
-    marginBottom: 4,
   },
   card: {
     flexDirection: 'row',
@@ -172,6 +492,7 @@ const styles = StyleSheet.create({
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 6,
   },
   badge: {
@@ -194,8 +515,9 @@ const styles = StyleSheet.create({
   },
   dDay: {
     fontSize: 11,
-    fontWeight: '700',
-    color: '#2563eb',
+    fontWeight: '800',
+    color: '#1e3a8a',
+    flexShrink: 1,
   },
   headline: {
     fontSize: 14,
@@ -225,7 +547,7 @@ const styles = StyleSheet.create({
     padding: 6,
   },
   emptyBox: {
-    paddingVertical: 100,
+    paddingVertical: 72,
     alignItems: 'center',
     paddingHorizontal: 32,
   },
@@ -239,6 +561,97 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#64748b',
     textAlign: 'center',
+    lineHeight: 20,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 400,
+    backgroundColor: '#ffffff',
+    borderRadius: 20,
+    padding: 20,
+    gap: 10,
+  },
+  modalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  modalTitle: {
+    fontSize: 16.5,
+    fontWeight: '900',
+    color: '#0f172a',
+  },
+  modalCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#f1f5f9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCloseText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  modalDesc: {
+    fontSize: 12.5,
+    color: '#475569',
+    lineHeight: 18,
+  },
+  modalSubLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  modalDivider: {
+    height: 1,
+    backgroundColor: '#e2e8f0',
+    marginVertical: 4,
+  },
+  modalInput: {
+    borderWidth: 1.5,
+    borderColor: '#cbd5e1',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13.5,
+    color: '#0f172a',
+    backgroundColor: '#f8fafc',
+  },
+  modalPrimaryBtn: {
+    backgroundColor: '#1C1917',
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  modalPrimaryBtnText: {
+    color: '#ffffff',
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  modalImportBtn: {
+    backgroundColor: '#2563eb',
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  modalImportBtnText: {
+    color: '#ffffff',
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  modalFeedback: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#047857',
     lineHeight: 18,
   },
 });

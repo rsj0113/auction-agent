@@ -67,3 +67,71 @@ create table if not exists public.user_alert_subscriptions (
 );
 
 alter table public.user_alert_subscriptions enable row level security;
+
+-- =====================================================================
+-- 11단계: 유저별 관심매물(찜) 기기 간 동기화 테이블 (Supabase Auth 연동)
+-- =====================================================================
+create table if not exists public.user_favorites (
+    id bigserial primary key,
+    user_id uuid not null references auth.users(id) on delete cascade,
+    case_number text not null,
+    item_snapshot jsonb not null default '{}'::jsonb,
+    created_at timestamptz not null default now(),
+    unique (user_id, case_number)
+);
+
+create index if not exists idx_user_favorites_user
+    on public.user_favorites (user_id, created_at desc);
+
+alter table public.user_favorites enable row level security;
+
+drop policy if exists "Users manage own favorites" on public.user_favorites;
+create policy "Users manage own favorites"
+    on public.user_favorites
+    for all
+    using (auth.uid() = user_id)
+    with check (auth.uid() = user_id);
+
+-- =====================================================================
+-- 12단계: 초대코드 서버 검증 & 유료화(무료체험·구독) 권한 테이블
+-- =====================================================================
+create table if not exists public.invite_codes (
+    code text primary key,
+    plan text not null default 'beta_free',               -- beta_free | trial_7d | pro | vip
+    label text not null default '베타 초대 코드',
+    max_uses integer,                                     -- null = 무제한
+    used_count integer not null default 0,
+    duration_days integer,                                -- null = 영구, 7 = 7일 체험
+    expires_at timestamptz,                               -- 코드 자체 만료일
+    is_active boolean not null default true,
+    created_at timestamptz not null default now()
+);
+
+alter table public.invite_codes enable row level security;
+
+insert into public.invite_codes (code, plan, label, max_uses, duration_days, is_active)
+values
+    ('EASYBID2026', 'beta_free', '이지경매 공식 베타 초대코드', null, null, true),
+    ('TRIAL7DAY', 'trial_7d', '7일 무료 체험 패스', null, 7, true)
+on conflict (code) do nothing;
+
+create table if not exists public.user_entitlements (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid references auth.users(id) on delete cascade,
+    device_id text,
+    invite_code text references public.invite_codes(code),
+    plan text not null default 'beta_free',
+    expires_at timestamptz,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_user_entitlements_user
+    on public.user_entitlements (user_id, created_at desc);
+
+alter table public.user_entitlements enable row level security;
+
+drop policy if exists "Users read own entitlements" on public.user_entitlements;
+create policy "Users read own entitlements"
+    on public.user_entitlements
+    for select
+    using (auth.uid() = user_id);
