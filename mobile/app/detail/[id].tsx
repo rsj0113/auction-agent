@@ -28,12 +28,17 @@ import { getSourceBadgeMeta, isOnbidItem, isOnbidLease } from '../../utils/sourc
 import { isFreePreviewCase } from '../../utils/curation';
 import { getBangGongjeInfo, getYieldTierMeta } from '../../utils/investmentMetrics';
 import { didComeFromApp, setSkipOnboardingAndDefaultCard } from '../../utils/browseState';
+import {
+  InviteEntitlement,
+  isEntitlementActive,
+  loadEntitlementSyncWeb,
+  loadStoredEntitlement,
+  verifyInviteCodeOnServer,
+} from '../../utils/inviteAccess';
 
 type LoanPreset = 'normal' | 'first_home' | 'conservative';
 type TargetYieldMode = '6' | '8' | '10' | 'custom';
 
-const INVITE_STORAGE_KEY = 'easy_auction_invite_unlocked';
-const VALID_INVITE_CODE = 'EASYBID2026';
 const DEFAULT_LOAN_INTEREST_RATE = 0.045; // 연 4.5% 참고 금리
 
 function formatKrw(val: number): string {
@@ -174,20 +179,15 @@ export default function DetailScreen() {
   const [showAllTenants, setShowAllTenants] = useState(false);
   const [isFullRawJsonOpen, setIsFullRawJsonOpen] = useState(false);
 
-  // 5단계: 초대 코드 잠금 해제 상태 (AsyncStorage + localStorage 영구 저장)
-  const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      try {
-        return window.localStorage.getItem(INVITE_STORAGE_KEY) === 'true';
-      } catch {
-        return false;
-      }
-    }
-    return false;
-  });
+  // 12단계: 초대 코드 서버 검증(/api/verify-invite) 및 권한(무료체험·구독) 상태
+  const [entitlement, setEntitlement] = useState<InviteEntitlement | null>(() =>
+    loadEntitlementSyncWeb()
+  );
+  const isUnlocked = isEntitlementActive(entitlement);
   const [inviteModalVisible, setInviteModalVisible] = useState(false);
   const [inviteCodeInput, setInviteCodeInput] = useState('');
   const [inviteError, setInviteError] = useState('');
+  const [isVerifyingInvite, setIsVerifyingInvite] = useState(false);
 
   // 5단계: 목표 수익률별 적정 입찰 상한가 역산 계산기 상태
   const [targetYieldMode, setTargetYieldMode] = useState<TargetYieldMode>('8');
@@ -251,25 +251,14 @@ export default function DetailScreen() {
     setMonthlyRentManInput(defaultMonthlyMan);
   }, [defaultDepositMan, defaultMonthlyMan]);
 
-  // AsyncStorage / localStorage에서 초대 코드 해제 여부 로드
+  // 저장된 초대코드/체험 권한 로드 (만료 시각 자동 체크)
   useEffect(() => {
     let mounted = true;
-    (async () => {
-      try {
-        if (Platform.OS === 'web' && typeof window !== 'undefined') {
-          if (window.localStorage.getItem(INVITE_STORAGE_KEY) === 'true') {
-            if (mounted) setIsUnlocked(true);
-            return;
-          }
-        }
-        const saved = await AsyncStorage.getItem(INVITE_STORAGE_KEY);
-        if (mounted && saved === 'true') {
-          setIsUnlocked(true);
-        }
-      } catch {
-        // ignore storage errors
+    loadStoredEntitlement().then((saved) => {
+      if (mounted && saved) {
+        setEntitlement(saved);
       }
-    })();
+    });
     return () => {
       mounted = false;
     };
@@ -281,22 +270,20 @@ export default function DetailScreen() {
   }, [items, caseNumber]);
 
   const handleSubmitInviteCode = async () => {
-    const normalized = inviteCodeInput.trim().toUpperCase();
-    if (normalized !== VALID_INVITE_CODE) {
-      setInviteError('초대 코드가 올바르지 않습니다. 다시 확인해 주세요.');
-      return;
-    }
+    if (isVerifyingInvite) return;
+    setIsVerifyingInvite(true);
     setInviteError('');
-    setIsUnlocked(true);
-    setInviteModalVisible(false);
-    setInviteCodeInput('');
     try {
-      await AsyncStorage.setItem(INVITE_STORAGE_KEY, 'true');
-    } catch {}
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(INVITE_STORAGE_KEY, 'true');
-      } catch {}
+      const result = await verifyInviteCodeOnServer(inviteCodeInput);
+      if (!result.ok || !result.entitlement) {
+        setInviteError(result.error || '초대 코드가 올바르지 않습니다. 다시 확인해 주세요.');
+        return;
+      }
+      setEntitlement(result.entitlement);
+      setInviteModalVisible(false);
+      setInviteCodeInput('');
+    } finally {
+      setIsVerifyingInvite(false);
     }
   };
 
@@ -1945,11 +1932,16 @@ export default function DetailScreen() {
               <Text style={styles.inviteErrorText}>{inviteError}</Text>
             ) : undefined}
             <TouchableOpacity
-              style={styles.inviteSubmitBtn}
+              style={[styles.inviteSubmitBtn, isVerifyingInvite && { opacity: 0.7 }]}
               activeOpacity={0.85}
+              disabled={isVerifyingInvite}
               onPress={handleSubmitInviteCode}
             >
-              <Text style={styles.inviteSubmitBtnText}>전체 잠금 해제하기</Text>
+              {isVerifyingInvite ? (
+                <ActivityIndicator color="#ffffff" size="small" />
+              ) : (
+                <Text style={styles.inviteSubmitBtnText}>서버 확인 후 잠금 해제</Text>
+              )}
             </TouchableOpacity>
             <Text style={styles.inviteHintText}>
               ※ 오늘의 추천 상위 2건은 초대 코드 없이도 무료 맛보기로 전체 공개됩니다.
