@@ -1803,7 +1803,7 @@ export default function DetailScreen() {
                             activeOpacity={0.75}
                           >
                             <Text style={{ fontSize: 12, fontWeight: '700', color: '#2563eb' }}>
-                              {showFullRawRemarks ? '원문 접기 ▴' : '원문 전체 보기 ▾'}
+                              {showFullRawRemarks ? '비고 원문 접기 ▴' : '비고 원문 전체 보기 ▾'}
                             </Text>
                           </TouchableOpacity>
                         )}
@@ -1812,7 +1812,7 @@ export default function DetailScreen() {
                         Array.isArray(item.remark_warnings) && item.remark_warnings.length > 0 && !showFullRawRemarks ? (
                           <View style={styles.remarksBox}>
                             <Text style={styles.remarksText}>
-                              핵심 주의 문구는 상단 ‘비고 · 현황조사서 주의사항’ 요약 배너에 반영되어 있습니다. 전체 원문이 필요하면 ‘원문 전체 보기’를 눌러 확인하세요.
+                              위 상단 요약 참조 · 전체 원문이 필요하면 ‘비고 원문 전체 보기’를 눌러 확인하세요.
                             </Text>
                           </View>
                         ) : (
@@ -1887,39 +1887,6 @@ export default function DetailScreen() {
                   </View>
                 );
               })()}
-              {/* 비고·현황조사서 리스크 자동 경고 배너 (초급/SAFE 매물이어도 상단에 즉시 노출) */}
-              {Array.isArray(item.remark_warnings) && item.remark_warnings.length > 0 && (
-                <View style={styles.remarkWarnBanner}>
-                  <Text style={styles.remarkWarnHeader}>
-                    ⚠️ 비고 · 현황조사서 주의사항 ({item.remark_warnings.length}건)
-                  </Text>
-                  <View style={styles.remarkWarnChipsRow}>
-                    {item.remark_warnings.map((w, wIdx) => (
-                      <View
-                        key={w.code || wIdx}
-                        style={[
-                          styles.remarkWarnChip,
-                          w.severity === 'HIGH' && styles.remarkWarnChipHigh,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.remarkWarnChipText,
-                            w.severity === 'HIGH' && styles.remarkWarnChipTextHigh,
-                          ]}
-                        >
-                          {w.label}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                  {!!item.remark_warnings[0]?.detail && (
-                    <Text style={styles.remarkWarnDetail} numberOfLines={2}>
-                      {item.remark_warnings[0].detail}
-                    </Text>
-                  )}
-                </View>
-              )}
             </View>
             )}
               </>
