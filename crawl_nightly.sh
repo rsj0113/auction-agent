@@ -72,6 +72,9 @@ $PYTHON core/court_results_scraper.py --courts "서울중앙지방법원,성남�
 echo "[정리] $(date '+%H:%M:%S') 30일 이상 지난 만료/종결 매물 안전 정리" >> "$LOG"
 $PYTHON cleanup_db.py --days 30 >> "$LOG" 2>&1 || echo "[경고] DB 정리 일부 오류 (계속 진행)" >> "$LOG"
 
+echo "[법원 사진] $(date '+%H:%M:%S') 신규/미반영 매물 감정평가서 사진 수집 및 경량 WebP 변환" >> "$LOG"
+$PYTHON core/backfill_court_photos.py --crawl-limit 200 --concurrency 4 >> "$LOG" 2>&1 || echo "[경고] 법원 사진 백필 일부 오류 (계속 진행)" >> "$LOG"
+
 # 3. 모바일 앱·웹 분리 피드 재생성 → (선택) Supabase 동기화 → 변경분 git commit/push → easy-auction-web Vercel 자동 재배포
 echo "[모바일 피드] $(date '+%H:%M:%S') export_mobile_feed.py 실행" >> "$LOG"
 $PYTHON export_mobile_feed.py >> "$LOG" 2>&1
@@ -79,11 +82,11 @@ $PYTHON export_mobile_feed.py >> "$LOG" 2>&1
 echo "[Supabase 동기화] $(date '+%H:%M:%S') core/supabase_sync.py 실행 (키 설정 시 자동 반영)" >> "$LOG"
 $PYTHON core/supabase_sync.py >> "$LOG" 2>&1 || echo "[경고] Supabase 동기화 스킵/오류 (계속 진행)" >> "$LOG"
 
-FEED_CHANGED="$(git status --porcelain mobile_feed.json mobile/assets/mobile_feed.json mobile/public/data/ || true)"
+FEED_CHANGED="$(git status --porcelain mobile_feed.json mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ || true)"
 if [[ -n "$FEED_CHANGED" ]]; then
-    echo "[Git] $(date '+%H:%M:%S') 모바일 피드 변경 감지 → 커밋 및 푸시" >> "$LOG"
-    git add mobile_feed.json mobile/assets/mobile_feed.json mobile/public/data/ >> "$LOG" 2>&1
-    git commit -m "chore(feed): 야간 정기 크롤링 모바일 피드 자동 갱신 ($(date '+%Y-%m-%d %H:%M'))" >> "$LOG" 2>&1 || true
+    echo "[Git] $(date '+%H:%M:%S') 모바일 피드·사진 변경 감지 → 커밋 및 푸시" >> "$LOG"
+    git add mobile_feed.json mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ >> "$LOG" 2>&1
+    git commit -m "chore(feed): 야간 정기 크롤링 모바일 피드·법원 사진 자동 갱신 ($(date '+%Y-%m-%d %H:%M'))" >> "$LOG" 2>&1 || true
     git push origin main >> "$LOG" 2>&1 || echo "[경고] git push 실패 (로컬 커밋 유지)" >> "$LOG"
 else
     echo "[Git] $(date '+%H:%M:%S') 모바일 피드 변경분 없음 (커밋 스킵)" >> "$LOG"

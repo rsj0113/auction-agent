@@ -20,6 +20,7 @@ import json
 import shutil
 import sqlite3
 import statistics
+import subprocess
 from datetime import datetime, date
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -29,8 +30,60 @@ APP_OUTPUT_PATH = os.path.join(BASE_DIR, "mobile", "assets", "mobile_feed.json")
 PUBLIC_DATA_DIR = os.path.join(BASE_DIR, "mobile", "public", "data")
 PUBLIC_INDEX_PATH = os.path.join(PUBLIC_DATA_DIR, "feed_index.json")
 PUBLIC_DETAILS_DIR = os.path.join(PUBLIC_DATA_DIR, "details")
+MOBILE_PHOTOS_DIR = os.path.join(BASE_DIR, "mobile", "public", "photos")
 SEED_ITEM_LIMIT = 40
 PINNED_SEED_CASES = ("2025타경104525",)
+
+
+def _load_served_photo_sets():
+    """동일 출처(mobile/public/photos) 및 Git 추적(frontend/public/photos) 파일 목록을 로드한다."""
+    mobile_files = set()
+    if os.path.isdir(MOBILE_PHOTOS_DIR):
+        mobile_files = {
+            fn for fn in os.listdir(MOBILE_PHOTOS_DIR)
+            if os.path.isfile(os.path.join(MOBILE_PHOTOS_DIR, fn))
+        }
+    frontend_tracked = set()
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", BASE_DIR, "ls-files", "frontend/public/photos/"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        frontend_tracked = {os.path.basename(line.strip()) for line in out.splitlines() if line.strip()}
+    except Exception:
+        pass
+    return mobile_files, frontend_tracked
+
+
+_MOBILE_PHOTO_FILES, _FRONTEND_TRACKED_PHOTOS = _load_served_photo_sets()
+
+
+def resolve_served_photo_url(raw_path: str):
+    """
+    404 없는 실서빙 사진 URL 결정:
+    1) mobile/public/photos/ 에 동일 파일 또는 .webp 변환본이 있으면 동일 출처 `/photos/<file>` 반환
+    2) Git에 추적된 frontend/public/photos/ 파일이면 `https://frontend-nine-gules-14.vercel.app/photos/<file>` 반환
+    3) 외부 http(s) URL은 그대로 반환
+    4) 미서빙 로컬 경로는 None 반환 (깨진 404 이미지 방지 → 업종별 참고 이미지 폴백)
+    """
+    p = (raw_path or "").strip()
+    if not p:
+        return None
+    if p.startswith("http://") or p.startswith("https://"):
+        return p
+    if p.startswith("/photos/"):
+        bn = os.path.basename(p)
+        if bn in _MOBILE_PHOTO_FILES:
+            return f"/photos/{bn}"
+        stem, _ = os.path.splitext(bn)
+        webp_bn = f"{stem}.webp"
+        if webp_bn in _MOBILE_PHOTO_FILES:
+            return f"/photos/{webp_bn}"
+        if bn in _FRONTEND_TRACKED_PHOTOS:
+            return f"https://frontend-nine-gules-14.vercel.app/photos/{bn}"
+        return None
+    return f"https://frontend-nine-gules-14.vercel.app{p}" if p.startswith("/") else p
 
 
 def detail_shard_id(case_number: str) -> str:
@@ -1084,12 +1137,36 @@ def generate_feed(limit: int | None = None) -> list[dict]:
             f"보증금 {format_krw_short(deposit_req)}",
         ]
 
-        # 썸네일 & 다중 사진
+        # 썸네일 & 다중 사진 (동일 출처 WebP 우선 · 404 방지 폴백)
         lat = row.get("lat")
         lng = row.get("lng")
         db_photo = (row.get("photo_url") or "").strip()
-        if db_photo:
-            photo_url = f"https://frontend-nine-gules-14.vercel.app{db_photo}" if db_photo.startswith("/") else db_photo
+        resolved_primary = resolve_served_photo_url(db_photo)
+
+        db_photos_raw = row.get("photos")
+        photos_list = []
+        seen_photos = set()
+        if resolved_primary:
+            photos_list.append(resolved_primary)
+            seen_photos.add(resolved_primary)
+        if db_photos_raw:
+            try:
+                parsed_p = json.loads(db_photos_raw) if isinstance(db_photos_raw, str) else db_photos_raw
+                if isinstance(parsed_p, list):
+                    for p in parsed_p:
+                        if isinstance(p, str) and p.strip():
+                            resolved_p = resolve_served_photo_url(p)
+                            if resolved_p and resolved_p not in seen_photos:
+                                photos_list.append(resolved_p)
+                                seen_photos.add(resolved_p)
+            except Exception:
+                pass
+
+        # 법원 감정평가서 사진(_sv 제외)을 대표 썸네일로 우선 배치
+        photos_list.sort(key=lambda u: (1 if "_sv." in u else 0))
+
+        if photos_list:
+            photo_url = photos_list[0]
         elif usage_label == "아파트":
             photo_url = "https://images.unsplash.com/photo-1545324418-cc1a3fa10c00?auto=format&fit=crop&w=800&q=80"
         elif usage_label == "오피스텔":
@@ -1101,25 +1178,12 @@ def generate_feed(limit: int | None = None) -> list[dict]:
         else:
             photo_url = "https://images.unsplash.com/photo-1580587771525-78b9dba3b914?auto=format&fit=crop&w=800&q=80"
 
-        db_photos_raw = row.get("photos")
-        photos_list = []
-        if db_photos_raw:
-            try:
-                parsed_p = json.loads(db_photos_raw) if isinstance(db_photos_raw, str) else db_photos_raw
-                if isinstance(parsed_p, list):
-                    for p in parsed_p:
-                        if isinstance(p, str) and p.strip():
-                            photos_list.append(
-                                f"https://frontend-nine-gules-14.vercel.app{p}" if p.startswith("/") else p
-                            )
-            except Exception:
-                pass
         if not photos_list and photo_url:
             photos_list = [photo_url]
 
         # 상단 사진 출처 판정 (법원 감정평가서 N장 / 거리뷰 / 참고 이미지)
-        has_court_photos = any(("/photos/" in p and "_sv.jpg" not in p) or "courtauction.go.kr" in p for p in photos_list)
-        has_streetview = any("_sv.jpg" in p for p in photos_list)
+        has_court_photos = any(("/photos/" in p and "_sv." not in p) or "courtauction.go.kr" in p for p in photos_list)
+        has_streetview = any("_sv." in p for p in photos_list)
         if has_court_photos:
             photo_source = "court"
             photo_source_label = f"🏛️ 법원 감정평가서 {len(photos_list)}장"
