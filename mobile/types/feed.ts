@@ -57,11 +57,20 @@ export interface TenantRecord {
   seniority: 'SENIOR' | 'JUNIOR' | 'UNKNOWN';
 }
 
+export interface RemarkWarning {
+  code: string;
+  label: string;
+  severity: 'HIGH' | 'MEDIUM';
+  detail?: string;
+}
+
 export interface RawCourtData {
   rights_list: RawCourtRight[] | string;
   remarks: string;
   special_rights: Array<string | SpecialRightObject> | string;
   tenants_list?: TenantRecord[];
+  tenant_check_status?: 'HAS_TENANTS' | 'VERIFIED_EMPTY' | 'UNVERIFIED';
+  curst_summary?: string;
   senior_assumed_deposit?: number;
   senior_assumed_deposit_str?: string;
   senior_unknown_count?: number;
@@ -107,6 +116,8 @@ export interface BidHistoryItem {
   status: string;
   is_current: boolean;
   date: string;
+  event_type?: string;
+  note?: string;
 }
 
 export interface RentalEstimate {
@@ -174,6 +185,7 @@ export interface FeedItem {
   yield_tier?: YieldTier;
   area_winning_stats?: AreaWinningStats | null;
   raw_court_data?: RawCourtData;
+  remark_warnings?: RemarkWarning[];
   court_name: string;
 }
 

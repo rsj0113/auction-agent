@@ -123,6 +123,10 @@ class AuctionDBAgent:
                 "special_rights TEXT",
                 "created_at TEXT",
                 "ai_model TEXT",
+                "bid_history_json TEXT",
+                "court_usg_cd TEXT",
+                "curst_checked INTEGER DEFAULT 0",
+                "curst_summary TEXT",
             ]:
                 try:
                     cursor.execute(f"ALTER TABLE auction_items ADD COLUMN {col_def}")
@@ -183,8 +187,9 @@ class AuctionDBAgent:
                     case_number, location, usage, appraisal, min_bid, prev_min_bid, failed_count,
                     rights_list, tenant_registration_date, tenant_deposit, is_payout_requested,
                     ai_score, ai_grade, ai_verdict, ai_suggested_bid, ai_report_json, last_updated, created_at, ai_model, status_flag,
-                    area_m2, area_pyeong, floor, legal_div_no, addr_sgg, addr_emd, auction_date, remarks, special_rights, photo_url, photos
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    area_m2, area_pyeong, floor, legal_div_no, addr_sgg, addr_emd, auction_date, remarks, special_rights, photo_url, photos,
+                    bid_history_json, court_usg_cd, curst_checked, curst_summary, court_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(case_number) DO UPDATE SET
                     location=excluded.location,
                     usage=excluded.usage,
@@ -215,7 +220,12 @@ class AuctionDBAgent:
                     remarks=coalesce(excluded.remarks, auction_items.remarks),
                     special_rights=coalesce(excluded.special_rights, auction_items.special_rights),
                     photo_url=coalesce(nullif(excluded.photo_url, ''), auction_items.photo_url),
-                    photos=coalesce(nullif(excluded.photos, '[]'), nullif(excluded.photos, ''), auction_items.photos)
+                    photos=coalesce(nullif(excluded.photos, '[]'), nullif(excluded.photos, ''), auction_items.photos),
+                    bid_history_json=coalesce(nullif(excluded.bid_history_json, ''), nullif(excluded.bid_history_json, '[]'), auction_items.bid_history_json),
+                    court_usg_cd=coalesce(nullif(excluded.court_usg_cd, ''), auction_items.court_usg_cd),
+                    curst_checked=MAX(COALESCE(auction_items.curst_checked, 0), COALESCE(excluded.curst_checked, 0)),
+                    curst_summary=coalesce(nullif(excluded.curst_summary, ''), auction_items.curst_summary),
+                    court_name=coalesce(nullif(excluded.court_name, ''), auction_items.court_name)
             """, (
                 item['case_number'],
                 item['location'],
@@ -248,6 +258,11 @@ class AuctionDBAgent:
                 item.get('special_rights') or '[]',
                 item.get('photo_url') or '',
                 item.get('photos') or '[]',
+                item.get('bid_history_json') or '[]',
+                item.get('court_usg_cd') or '',
+                int(item.get('curst_checked') or 0),
+                item.get('curst_summary') or '',
+                item.get('court_name') or '',
                 status_flag,
             ))
             conn.commit()
@@ -456,6 +471,121 @@ def _infer_usage(loc: str, cur_usage: str = "", flr: int = 0) -> str:
     return "기타"
 
 
+_DXDY_RSLT_LABELS = {
+    "000": "매각준비",
+    "001": "매각(낙찰)",
+    "002": "유찰",
+    "003": "매각허가결정",
+    "004": "차순위매각허가",
+    "005": "매각불허가",
+    "006": "차순위불허가",
+    "007": "기한변경",
+    "008": "추후지정",
+    "009": "대금납부",
+    "010": "대금미납",
+    "011": "기한후납부",
+    "012": "상계허가",
+    "013": "진행",
+    "014": "기일변경",
+    "015": "배당종결",
+    "016": "배당불가",
+    "017": "매각허가취소",
+    "018": "차순위허가취소",
+}
+
+
+def parse_court_bid_history(dxdy_lst: list) -> list:
+    """
+    대법원 gdsDspslDxdyLst(실제 기일내역)에서 회차별 매각기일·유찰·낙찰·매각허가취소·기일변경 이력을
+    시간순으로 구조화한다.
+    """
+    if not dxdy_lst or not isinstance(dxdy_lst, list):
+        return []
+
+    # 매각결정기일(02) 중 매각허가취소(017/018)·매각불허가(005/006)·미납(010) 이벤트 인덱스화
+    sorted_rows = sorted(
+        [d for d in dxdy_lst if isinstance(d, dict) and (d.get("dxdyYmd") or "")],
+        key=lambda d: (str(d.get("dxdyYmd") or ""), str(d.get("auctnDxdyKndCd") or "")),
+    )
+
+    events = []
+    round_num = 0
+    for idx, d in enumerate(sorted_rows):
+        knd = str(d.get("auctnDxdyKndCd") or "")
+        rslt = str(d.get("auctnDxdyRsltCd") or "")
+        stat = str(d.get("auctnDxdyGdsStatCd") or "")
+        ymd = str(d.get("dxdyYmd") or "")
+        prc = int(d.get("tsLwsDspslPrc") or 0)
+
+        if knd == "01":
+            round_num += 1
+            if rslt in ("002", "유찰"):
+                status = "유찰"
+                ev_type = "FAILED"
+            elif rslt == "001":
+                # 후속 매각결정기일에서 허가취소(017/018) 또는 불허가(005/006)가 있었는지 확인
+                cancel_note = ""
+                for nxt in sorted_rows[idx + 1:]:
+                    nk = str(nxt.get("auctnDxdyKndCd") or "")
+                    nr = str(nxt.get("auctnDxdyRsltCd") or "")
+                    if nk == "01":
+                        break
+                    if nr in ("017", "018"):
+                        cancel_note = f"{nxt.get('dxdyYmd', '')[:8]} 매각허가취소"
+                        break
+                    if nr in ("005", "006"):
+                        cancel_note = f"{nxt.get('dxdyYmd', '')[:8]} 매각불허가"
+                        break
+                    if nr == "010":
+                        cancel_note = f"{nxt.get('dxdyYmd', '')[:8]} 대금미납"
+                        break
+                if cancel_note:
+                    status = "매각 → 허가취소" if "취소" in cancel_note else ("매각 → 불허가" if "불허가" in cancel_note else "매각 → 대금미납")
+                    ev_type = "CANCELLED"
+                else:
+                    status = "매각(낙찰)"
+                    ev_type = "SOLD"
+                events.append({
+                    "round": round_num,
+                    "date": ymd,
+                    "min_price": prc,
+                    "status": status,
+                    "event_type": ev_type,
+                    "note": cancel_note,
+                })
+                continue
+            elif rslt in ("007", "014"):
+                status = _DXDY_RSLT_LABELS.get(rslt, "기일변경")
+                ev_type = "CHANGED"
+            elif stat == "00" or not rslt:
+                status = "현재 진행"
+                ev_type = "CURRENT"
+            else:
+                status = _DXDY_RSLT_LABELS.get(rslt, rslt or "진행")
+                ev_type = "OTHER"
+
+            events.append({
+                "round": round_num,
+                "date": ymd,
+                "min_price": prc,
+                "status": status,
+                "event_type": ev_type,
+                "note": "",
+            })
+        elif knd == "02" and rslt in ("017", "018", "005", "006") and not any(e.get("event_type") == "CANCELLED" and e.get("date", "")[:6] == ymd[:6] for e in events):
+            # 단독 취소/불허가 결정이 매각기일 매각(001)과 짝지어지지 않은 예외 케이스 보존
+            events.append({
+                "round": round_num or 1,
+                "date": ymd,
+                "min_price": 0,
+                "status": _DXDY_RSLT_LABELS.get(rslt, "매각허가취소"),
+                "event_type": "CANCELLED",
+                "note": "매각결정기일 결과",
+            })
+
+    return events
+
+
 # --- Module 2: Real Data Auction Crawler (Playwright with Advanced Navigation Flow) ---
 class AuctionCrawler:
     def __init__(self, headless: bool = True):
@@ -574,6 +704,11 @@ class AuctionCrawler:
 
             # ── 기일내역 파싱 (유찰 횟수 및 최신 예정 기일 최저가 산출) ──
             dxdy_lst = dma.get('gdsDspslDxdyLst') or []
+            bid_history_parsed = parse_court_bid_history(dxdy_lst)
+            court_usg_cd = str(gds.get('auctnGdsUsgCd') or '').strip()
+            court_name_parsed = str(gds.get('cortSptNm') or gds.get('cortOfcNm') or '').strip()
+            curst_checked = 0
+            curst_summary_parts = []
             failed_count_parsed = None
             min_bid_parsed = None
             prev_min_bid_parsed = None
@@ -694,6 +829,20 @@ class AuctionCrawler:
             if raw_curst:
                 try:
                     c_data = (raw_curst.get('data') or {})
+                    mng_inf = c_data.get('dma_curstExmnMngInf') or {}
+                    rlet_lst = c_data.get('dlt_ordTsRlet') or []
+                    if mng_inf.get('userCsNo') or rlet_lst:
+                        curst_checked = 1
+                    for rl in rlet_lst:
+                        if isinstance(rl, dict):
+                            poss_txt = re.sub(r'<br\s*/?>', ' ', str(rl.get('gdsPossCtt') or '')).strip()
+                            poss_txt = re.sub(r'\s+', ' ', poss_txt)
+                            if poss_txt and poss_txt not in curst_summary_parts:
+                                curst_summary_parts.append(poss_txt)
+                    pr_txt = re.sub(r'<br\s*/?>', ' ', str(mng_inf.get('printRltnDts') or '')).strip()
+                    pr_txt = re.sub(r'\s+', ' ', pr_txt)
+                    if pr_txt and pr_txt not in curst_summary_parts:
+                        curst_summary_parts.append(pr_txt)
                     leases = c_data.get('dlt_ordTsLserLtn') or []
                     for l in leases:
                         if not isinstance(l, dict):
@@ -971,6 +1120,11 @@ class AuctionCrawler:
             "prev_min_bid": prev_min_bid_parsed,
             "photo_url": photo_url,
             "photos": json.dumps(photos, ensure_ascii=False),
+            "bid_history_json": json.dumps(bid_history_parsed, ensure_ascii=False),
+            "court_usg_cd": court_usg_cd,
+            "curst_checked": curst_checked,
+            "curst_summary": " / ".join(curst_summary_parts)[:1200],
+            "court_name": court_name_parsed,
         }
 
     async def search(self, region: str = "서울", max_items: int = 50, court_code: str = "", debug_dump_path: str = "") -> list:
@@ -1862,6 +2016,11 @@ class AuctionCrawler:
                         "special_rights": detail_info.get("special_rights", "[]"),
                         "photo_url": detail_info.get("photo_url", ""),
                         "photos": detail_info.get("photos", "[]"),
+                        "bid_history_json": detail_info.get("bid_history_json", "[]"),
+                        "court_usg_cd": detail_info.get("court_usg_cd", ""),
+                        "curst_checked": detail_info.get("curst_checked", 0),
+                        "curst_summary": detail_info.get("curst_summary", ""),
+                        "court_name": detail_info.get("court_name", ""),
                     })
 
                 await browser.close()

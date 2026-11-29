@@ -159,6 +159,7 @@ def build_slim_index_item(item: dict) -> dict:
         "ai_analysis": slim_ai,
         "rental_estimate": item.get("rental_estimate"),
         "yield_tier": item.get("yield_tier", "NONE"),
+        "remark_warnings": item.get("remark_warnings", []),
         "court_name": item.get("court_name", ""),
     }
 
@@ -172,6 +173,7 @@ def build_detail_payload(item: dict) -> dict:
         "bid_history": item.get("bid_history", []),
         "area_winning_stats": item.get("area_winning_stats"),
         "raw_court_data": item.get("raw_court_data"),
+        "remark_warnings": item.get("remark_warnings", []),
         "onbid_info": item.get("onbid_info"),
         "rental_estimate": item.get("rental_estimate"),
     }
@@ -486,6 +488,20 @@ def extract_all_tenants(
         if col_date or col_dep > 0 or col_payout:
             add_entry("조사된 임차인", "", col_date or "미상", col_dep if col_dep > 0 else "미상", "", "미상", col_payout)
 
+    # 4순위: HUG(주택도시보증공사) 임차권등기 승계 / 대항력 포기 특별매각조건 안내
+    if not raw_entries and remarks and ("주택도시보증공사" in remarks or "임차보증금반환채권승계인" in remarks):
+        raw_entries.append({
+            "name": "주택도시보증공사 (승계 임차권)",
+            "room": "",
+            "move_in_date": "임차권등기 말소 조건",
+            "deposit": 0,
+            "deposit_str": "대항력 포기 조건 (배당잔액 청구포기)",
+            "monthly_rent": "",
+            "fixed_date": "매각물건명세서 참조",
+            "is_payout_requested": True,
+            "seniority": "JUNIOR",
+        })
+
     # 선순위 인수 보증금 합계 및 보증금 미상 선순위 임차인 카운트
     senior_assumed_deposit = 0
     senior_unknown_count = 0
@@ -569,8 +585,89 @@ def determine_difficulty(
         return "YELLOW", "INTERMEDIATE", "입찰 전 매각물건명세서 세부 조건 확인", 0
 
 
-def build_bid_history(appraisal: int, min_bid: int, failed_count: int, prev_min_bid: int, auction_date: str) -> list[dict]:
-    """유찰 횟수와 감정가·최저가를 바탕으로 회차별 매각 기일 히스토리 생성"""
+_REMARK_WARNING_RULES = [
+    ("AREA_STRUCT_DIFF", "⚠️ 등기부·건축물대장 면적/구조 상이", "HIGH", r"(면적|구조|현황).{0,18}(상이|불일치|다름)"),
+    ("CLOSED_UNKNOWN_OCC", "⚠️ 폐문부재 · 점유관계 미상", "HIGH", r"(폐문부재|점유.{0,8}미상|점유자.{0,8}미상|만나지\s*못|임대차.{0,8}미상)"),
+    ("ILLEGAL_BLDG", "⚠️ 위반·무허가 건축물 주의", "HIGH", r"(위반건축물|불법건축|무허가|불법증축)"),
+    ("NO_LAND_RIGHT", "⚠️ 대지권 미등기 주의", "HIGH", r"(대지권\s*미등기|대지권\s*없음|토지별도등기)"),
+    ("SHARE_SALE", "⚠️ 지분 경매 주의", "HIGH", r"(지분매각|지분경매|공유지분)"),
+    ("SPECIAL_RIGHTS", "⚠️ 특수권리 주의 (유치권·법정지상권 등)", "HIGH", r"(유치권|법정지상권|분묘기지권|선순위\s*가처분|선순위\s*가등기|예고등기)"),
+    ("EXCLUDED_BLDG", "⚠️ 제시외 건물·물건 확인", "MEDIUM", r"제시외"),
+    ("UNREGISTERED_BLDG", "⚠️ 미등기 건물 포함", "MEDIUM", r"(?<!대지권\s)(?<!대지권)미등기"),
+    ("SPECIAL_SALE_COND", "📌 특별매각조건 확인", "MEDIUM", r"(특별매각조건|대항력\s*포기|임차권등기.{0,15}말소)"),
+    ("RESALE_CANCEL", "🔄 재매각·매각허가취소 이력", "MEDIUM", r"(재매각|매각허가취소|대금\s*미납|보증금\s*20%)"),
+]
+
+
+def extract_remark_warnings(remarks: str = "", curst_summary: str = "", special_rights: list | None = None) -> list[dict]:
+    """비고·현황조사서·특수권리에서 입찰자가 반드시 확인해야 할 리스크 키워드를 자동 추출한다."""
+    text = f"{remarks or ''}\n{curst_summary or ''}".strip()
+    if not text and not special_rights:
+        return []
+
+    warnings = []
+    seen_codes = set()
+    for code, label, severity, pat in _REMARK_WARNING_RULES:
+        m = re.search(pat, text)
+        if m:
+            # 매칭된 문장/라인 요약 추출
+            detail = ""
+            for line in re.split(r"[\r\n]+", text):
+                if re.search(pat, line):
+                    detail = line.strip()[:120]
+                    break
+            warnings.append({
+                "code": code,
+                "label": label,
+                "severity": severity,
+                "detail": detail,
+            })
+            seen_codes.add(code)
+
+    return warnings[:6]
+
+
+def build_bid_history(
+    appraisal: int,
+    min_bid: int,
+    failed_count: int,
+    prev_min_bid: int,
+    auction_date: str,
+    bid_history_json: str = "",
+) -> list[dict]:
+    """실제 법원 기일내역(bid_history_json)을 우선 사용하고, 없을 때만 유찰 횟수 기반 추정치를 생성"""
+    if bid_history_json and bid_history_json not in ("[]", "null"):
+        try:
+            raw_hist = json.loads(bid_history_json) if isinstance(bid_history_json, str) else bid_history_json
+            if isinstance(raw_hist, list) and raw_hist:
+                out = []
+                total = len(raw_hist)
+                for idx, h in enumerate(raw_hist):
+                    if not isinstance(h, dict):
+                        continue
+                    prc = int(h.get("min_price") or 0)
+                    ev_type = str(h.get("event_type") or "")
+                    is_curr = ev_type == "CURRENT" or (idx == total - 1 and h.get("status") == "현재 진행")
+                    ratio_pct = round(prc / appraisal * 100) if appraisal > 0 and prc > 0 else 0
+                    out.append({
+                        "round": int(h.get("round") or (idx + 1)),
+                        "price": prc,
+                        "price_str": format_krw(prc) if prc > 0 else "기일 결과",
+                        "ratio_pct": ratio_pct,
+                        "status": str(h.get("status") or "진행"),
+                        "is_current": is_curr,
+                        "date": str(h.get("date") or auction_date or "기일 미정"),
+                        "event_type": ev_type,
+                        "note": str(h.get("note") or ""),
+                    })
+                if out:
+                    has_special_ev = any(x.get("event_type") in ("CANCELLED", "SOLD") for x in out)
+                    if len(out) > 6 and not has_special_ev:
+                        out = [out[0]] + out[-5:]
+                    return out
+        except Exception:
+            pass
+
     if appraisal <= 0 or min_bid <= 0:
         return []
 
@@ -706,20 +803,37 @@ def _extract_floor_from_location(location: str) -> int:
     return 0
 
 
-def normalize_usage(raw_usage: str, location: str = "", remarks: str = "") -> str:
+def normalize_usage(raw_usage: str, location: str = "", remarks: str = "", court_usg_cd: str = "") -> str:
     """
-    DB 원본 usage 오류를 소재지(단지·브랜드·동·층·호) 및 비고 원문으로 교정하여
-    '아파트' / '오피스텔' / '빌라' / '상가' / '토지' / '기타' 중 하나로 정규화한다.
+    DB 원본 usage 오류를 소재지(단지·브랜드·동·층·호)·비고·법원 공식 용도코드로 교정하여
+    '아파트' / '오피스텔' / '빌라' / '주택' / '상가' / '토지' / '기타' 중 하나로 정규화한다.
     """
     raw = (raw_usage or "").strip()
     loc = (location or "").strip()
     loc_lower = loc.lower()
     rem = (remarks or "").strip()
+    usg_cd = (court_usg_cd or "").strip()
     flr = _extract_floor_from_location(loc)
 
-    # 0. 순수 토지 판별 (층/호/동 표기가 없고 지번으로 끝나는 경우 — '삼성당리' 등 행정지명 오탐 방지)
+    # 0-A. 단독·다가구주택 우선 판별 (법원 용도코드 02/10/11 또는 일괄매각+건물/주택)
+    is_bulk_house = (
+        usg_cd in ("02", "10", "11")
+        or any(k in raw for k in ("단독주택", "다가구", "단독/다가구"))
+        or ("일괄매각" in rem and any(k in rem for k in ("제시외 건물", "단독주택", "다가구", "주택")))
+    )
+    if is_bulk_house:
+        return "주택"
+
+    # 0. 순수 토지 판별 (층/호/동 표기가 없고 지번으로 끝나는 경우 — 일괄매각 건물/단독주택 제외)
     has_unit = bool(re.search(r"(?:층|호|동\s+\d)", loc))
-    if loc and not has_unit and not any(k in loc for k in ("아파트", "빌라", "오피스텔", "상가", "주택", "타워", "프라자")):
+    if (
+        loc
+        and not has_unit
+        and usg_cd not in ("01", "02", "03", "10", "11", "12", "13", "14", "15", "16", "17")
+        and not any(k in loc for k in ("아파트", "빌라", "오피스텔", "상가", "주택", "타워", "프라자"))
+        and "일괄매각" not in rem
+        and "제시외 건물" not in rem
+    ):
         if (
             any(k in raw for k in ("토지", "대지", "임야", "전", "답", "농지"))
             or "임야" in loc
@@ -803,8 +917,10 @@ def normalize_usage(raw_usage: str, location: str = "", remarks: str = "") -> st
         if "아파트" in raw and not is_villa_name:
             return "아파트"
 
-    # 5. 빌라/다세대/상가/토지 fallback
-    if any(k in raw for k in ("빌라", "다세대", "연립", "다가구", "단독", "주택")) or is_villa_name:
+    # 5. 주택(단독/다가구) vs 빌라(다세대/연립) vs 상가/토지 fallback
+    if any(k in raw for k in ("단독", "다가구", "주택")) and not any(k in raw for k in ("다세대", "연립", "빌라")):
+        return "주택"
+    if any(k in raw for k in ("빌라", "다세대", "연립", "주택")) or is_villa_name:
         return "빌라"
     if "주택임차권" in rem and "호" in loc:
         return "빌라"
@@ -1062,7 +1178,12 @@ def generate_feed(limit: int | None = None) -> list[dict]:
         failed_count = int(row.get("failed_count") or 0)
         auction_date_str = (row.get("auction_date") or "").strip()
 
-        usage_label = normalize_usage(raw_usage, location, (row.get("remarks") or "").strip())
+        usage_label = normalize_usage(
+            raw_usage,
+            location,
+            (row.get("remarks") or "").strip(),
+            (row.get("court_usg_cd") or "").strip(),
+        )
 
         # 지역 명확 표기 (시/도 + 시/군/구 + 동/읍/면, 예: '서울 성동구 마장동', '경기 파주시 와동동')
         short_loc = build_full_region_label(location, sgg, emd)
@@ -1138,7 +1259,7 @@ def generate_feed(limit: int | None = None) -> list[dict]:
         hook_loc = short_loc
         pyeong_short = f"{int(round(pyeong))}평 " if pyeong > 0 else ""
 
-        usage_josa = "이" if usage_label == "오피스텔" else "가"
+        usage_josa = "이" if usage_label in ("오피스텔", "주택") else "가"
         if discount_pct >= 45:
             headline = f"{hook_loc} {usage_label}{usage_josa} 반값? {ref_short}보다 {gap_short} 싼 이유"
         elif safety_grade == "GREEN" and gap >= 80_000_000:
@@ -1252,8 +1373,30 @@ def generate_feed(limit: int | None = None) -> list[dict]:
             "senior_unknown_count": senior_unknown_cnt,
         }
 
-        # 유찰/매각 기일 히스토리
-        bid_history = build_bid_history(appraisal, min_bid, failed_count, prev_min_bid, auction_date_str)
+        # 유찰/매각 기일 히스토리 (실제 법원 기일내역 우선)
+        bid_history = build_bid_history(
+            appraisal,
+            min_bid,
+            failed_count,
+            prev_min_bid,
+            auction_date_str,
+            bid_history_json=row.get("bid_history_json") or "",
+        )
+
+        # 비고·현황조사서 리스크 자동 경고
+        curst_summary = (row.get("curst_summary") or "").strip()
+        remark_warnings = extract_remark_warnings(
+            remarks=row.get("remarks") or "",
+            curst_summary=curst_summary,
+            special_rights=special_rights,
+        )
+        curst_checked = bool(row.get("curst_checked"))
+        if tenants_list:
+            tenant_check_status = "HAS_TENANTS"
+        elif curst_checked or curst_summary or "[지상권" in (row.get("remarks") or ""):
+            tenant_check_status = "VERIFIED_EMPTY"
+        else:
+            tenant_check_status = "UNVERIFIED"
 
         # 인근 전월세 시세 & 예상 수익률 (근거 없으면 None)
         rental_estimate = estimate_rental_and_yield(
@@ -1288,6 +1431,8 @@ def generate_feed(limit: int | None = None) -> list[dict]:
             "remarks": row.get("remarks") or "",
             "special_rights": special_rights,
             "tenants_list": tenants_list,
+            "tenant_check_status": tenant_check_status,
+            "curst_summary": curst_summary,
             "senior_assumed_deposit": effective_assumed_deposit,
             "senior_assumed_deposit_str": format_krw(effective_assumed_deposit),
             "senior_unknown_count": senior_unknown_cnt,
@@ -1349,6 +1494,7 @@ def generate_feed(limit: int | None = None) -> list[dict]:
             "yield_tier": classify_yield_tier(rental_estimate, is_lease=False),
             "area_winning_stats": area_winning_stats,
             "raw_court_data": raw_court_data,
+            "remark_warnings": remark_warnings,
             "court_name": row.get("court_name") or "",
         }
         feed_items.append(item)

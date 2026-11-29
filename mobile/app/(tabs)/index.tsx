@@ -66,7 +66,7 @@ type FilterType =
   | 'seoul'
   | 'gyeonggi';
 type SourceFilterType = 'sale_all' | 'auction' | 'onbid_sale' | 'onbid_lease';
-type UsageFilterType = 'all' | '아파트' | '빌라' | '오피스텔' | '상가' | '토지';
+type UsageFilterType = 'all' | '아파트' | '빌라' | '주택' | '오피스텔' | '상가' | '토지';
 type YieldSegmentType = 'all' | 'high' | 'mid' | 'general';
 type YieldFilterType = 'all' | 'y6' | 'y8' | 'y10';
 type EquityFilterType = 'all' | 'e50' | 'e100';
@@ -1428,6 +1428,7 @@ export default function FeedScreen() {
               { type: 'all', label: `전체 ${usageCounts.all || 0}` },
               { type: '아파트', label: `아파트 ${usageCounts['아파트'] || 0}` },
               { type: '빌라', label: `빌라 ${usageCounts['빌라'] || 0}` },
+              { type: '주택', label: `주택 ${usageCounts['주택'] || 0}` },
               { type: '오피스텔', label: `오피스텔 ${usageCounts['오피스텔'] || 0}` },
               { type: '상가', label: `상가 ${usageCounts['상가'] || 0}` },
               { type: '토지', label: `토지 ${usageCounts['토지'] || 0}` },

@@ -89,8 +89,18 @@ TAG_DEFINITIONS: List[Dict[str, Any]] = [
         "badge_color": "bg-red-100 text-red-800 border-red-300",
         "risk_level": "HIGH",
         "icon": "🔄",
-        "desc": "이전 낙찰자의 대금 미납으로 다시 경매되는 물건입니다. 통상 입찰보증금이 최저가의 20~30%로 상향 적용되며 이전 낙찰자의 미납 사유를 철저히 조사해야 합니다.",
-        "patterns": [r"재매각", r"특별매각조건"]
+        "desc": "이전 낙찰자의 대금 미납 또는 매각허가취소 후 다시 경매되는 물건입니다. 통상 입찰보증금이 최저가의 20~30%로 상향 적용되며 이전 이력을 철저히 조사해야 합니다.",
+        "patterns": [r"재매각", r"대금\s*미납", r"보증금\s*20%", r"보증금\s*30%"]
+    },
+    {
+        "id": "special_condition",
+        "name": "특별매각조건 (HUG 등)",
+        "short": "특별매각조건",
+        "badge_color": "bg-amber-100 text-amber-800 border-amber-300",
+        "risk_level": "MEDIUM",
+        "icon": "📌",
+        "desc": "법원 매각물건명세서에 특별매각조건(예: HUG 대항력 포기, 임차권등기 말소, 제시외 포함 등)이 명시되어 있으니 입찰 전 조건을 반드시 확인하세요.",
+        "patterns": [r"특별매각조건", r"대항력\s*포기", r"임차권등기.{0,15}말소"]
     },
     {
         "id": "prior_provisional",

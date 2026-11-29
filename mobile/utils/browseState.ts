@@ -18,7 +18,7 @@ export interface SavedBrowseState {
     | 'budget_mid'
     | 'seoul'
     | 'gyeonggi';
-  activeUsageFilter: 'all' | '아파트' | '빌라' | '오피스텔' | '상가' | '토지';
+  activeUsageFilter: 'all' | '아파트' | '빌라' | '주택' | '오피스텔' | '상가' | '토지';
   activeYieldSegment: 'all' | 'high' | 'mid' | 'general';
   activeYieldFilter: 'all' | 'y6' | 'y8' | 'y10';
   activeEquityFilter: 'all' | 'e50' | 'e100';

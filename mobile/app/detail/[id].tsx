@@ -780,6 +780,39 @@ export default function DetailScreen() {
                   </View>
                 );
               })()}
+              {/* 비고·현황조사서 리스크 자동 경고 배너 (초급/SAFE 매물이어도 상단에 즉시 노출) */}
+              {Array.isArray(item.remark_warnings) && item.remark_warnings.length > 0 && (
+                <View style={styles.remarkWarnBanner}>
+                  <Text style={styles.remarkWarnHeader}>
+                    ⚠️ 비고 · 현황조사서 주의사항 ({item.remark_warnings.length}건)
+                  </Text>
+                  <View style={styles.remarkWarnChipsRow}>
+                    {item.remark_warnings.map((w, wIdx) => (
+                      <View
+                        key={w.code || wIdx}
+                        style={[
+                          styles.remarkWarnChip,
+                          w.severity === 'HIGH' && styles.remarkWarnChipHigh,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.remarkWarnChipText,
+                            w.severity === 'HIGH' && styles.remarkWarnChipTextHigh,
+                          ]}
+                        >
+                          {w.label}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                  {!!item.remark_warnings[0]?.detail && (
+                    <Text style={styles.remarkWarnDetail} numberOfLines={2}>
+                      {item.remark_warnings[0].detail}
+                    </Text>
+                  )}
+                </View>
+              )}
             </View>
 
             {isLease ? (
@@ -1409,60 +1442,73 @@ export default function DetailScreen() {
                 </View>
 
                 <View style={styles.timelineList}>
-                  {bidHistory.map((h, idx) => (
-                    <View
-                      key={idx}
-                      style={[
-                        styles.timelineRow,
-                        h.is_current && styles.timelineRowCurrent,
-                      ]}
-                    >
+                  {bidHistory.map((h, idx) => {
+                    const isCancelled = h.event_type === 'CANCELLED' || h.status.includes('취소') || h.status.includes('불허가');
+                    const formattedNote = h.note
+                      ? h.note.replace(/(\d{8})/, (m) => formatShortDateLabel(m) || m)
+                      : '';
+                    return (
                       <View
+                        key={idx}
                         style={[
-                          styles.timelineRoundBadge,
-                          h.is_current && styles.timelineRoundBadgeCurrent,
+                          styles.timelineRow,
+                          h.is_current && styles.timelineRowCurrent,
+                          isCancelled && styles.timelineRowCancelled,
                         ]}
                       >
-                        <Text
+                        <View
                           style={[
-                            styles.timelineRoundText,
-                            h.is_current && styles.timelineRoundTextCurrent,
+                            styles.timelineRoundBadge,
+                            h.is_current && styles.timelineRoundBadgeCurrent,
+                            isCancelled && styles.timelineRoundBadgeCancelled,
                           ]}
                         >
-                          {h.round}차
-                        </Text>
+                          <Text
+                            style={[
+                              styles.timelineRoundText,
+                              (h.is_current || isCancelled) && styles.timelineRoundTextCurrent,
+                            ]}
+                          >
+                            {h.round}차
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={[
+                              styles.timelinePrice,
+                              h.is_current && styles.timelinePriceCurrent,
+                              isCancelled && styles.timelinePriceCancelled,
+                            ]}
+                          >
+                            {h.price_str}
+                          </Text>
+                          <Text style={styles.timelineDate}>
+                            {(() => {
+                              const formatted = formatShortDateLabel(h.date);
+                              if (h.is_current && formatted && formatted !== '기일 미정') {
+                                return `${formatted} · 현재 진행`;
+                              }
+                              return formattedNote ? `${formatted} (${formattedNote})` : formatted;
+                            })()}
+                          </Text>
+                        </View>
+                        <View style={styles.timelineRight}>
+                          {h.ratio_pct > 0 && (
+                            <Text style={styles.timelineRatio}>{h.ratio_pct}%</Text>
+                          )}
+                          <Text
+                            style={[
+                              styles.timelineStatus,
+                              h.is_current && styles.timelineStatusCurrent,
+                              isCancelled && styles.timelineStatusCancelled,
+                            ]}
+                          >
+                            {h.status}
+                          </Text>
+                        </View>
                       </View>
-                      <View style={{ flex: 1 }}>
-                        <Text
-                          style={[
-                            styles.timelinePrice,
-                            h.is_current && styles.timelinePriceCurrent,
-                          ]}
-                        >
-                          {h.price_str}
-                        </Text>
-                        <Text style={styles.timelineDate}>
-                          {(() => {
-                            const formatted = formatShortDateLabel(h.date);
-                            return h.is_current && formatted && formatted !== '기일 미정'
-                              ? `${formatted} · 현재 진행`
-                              : formatted;
-                          })()}
-                        </Text>
-                      </View>
-                      <View style={styles.timelineRight}>
-                        <Text style={styles.timelineRatio}>{h.ratio_pct}%</Text>
-                        <Text
-                          style={[
-                            styles.timelineStatus,
-                            h.is_current && styles.timelineStatusCurrent,
-                          ]}
-                        >
-                          {h.status}
-                        </Text>
-                      </View>
-                    </View>
-                  ))}
+                    );
+                  })}
                 </View>
               </View>
             )}
@@ -1692,8 +1738,16 @@ export default function DetailScreen() {
                           ) : (
                             <View style={styles.rawTenantBox}>
                               <Text style={styles.rawEmptyText}>
-                                현황조사서상 조사된 임차인이 없습니다 (소유자 점유 또는 공실 추정).
+                                {rawData?.tenant_check_status === 'UNVERIFIED'
+                                  ? '상세 현황조사서 미확인 상태입니다. 입찰 전 법원 현황조사서 및 전입세대열람을 반드시 확인하세요.'
+                                  : '현황조사서 확인 결과 등록된 임차인이 없습니다 (소유자 점유 또는 공실·점유미상 추정).'}
                               </Text>
+                            </View>
+                          )}
+                          {!!rawData?.curst_summary && (
+                            <View style={styles.curstSummaryBox}>
+                              <Text style={styles.curstSummaryLabel}>📋 법원 현황조사서 점유관계</Text>
+                              <Text style={styles.curstSummaryText}>{rawData.curst_summary}</Text>
                             </View>
                           )}
                         </View>
@@ -1795,6 +1849,39 @@ export default function DetailScreen() {
                   </View>
                 );
               })()}
+              {/* 비고·현황조사서 리스크 자동 경고 배너 (초급/SAFE 매물이어도 상단에 즉시 노출) */}
+              {Array.isArray(item.remark_warnings) && item.remark_warnings.length > 0 && (
+                <View style={styles.remarkWarnBanner}>
+                  <Text style={styles.remarkWarnHeader}>
+                    ⚠️ 비고 · 현황조사서 주의사항 ({item.remark_warnings.length}건)
+                  </Text>
+                  <View style={styles.remarkWarnChipsRow}>
+                    {item.remark_warnings.map((w, wIdx) => (
+                      <View
+                        key={w.code || wIdx}
+                        style={[
+                          styles.remarkWarnChip,
+                          w.severity === 'HIGH' && styles.remarkWarnChipHigh,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.remarkWarnChipText,
+                            w.severity === 'HIGH' && styles.remarkWarnChipTextHigh,
+                          ]}
+                        >
+                          {w.label}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                  {!!item.remark_warnings[0]?.detail && (
+                    <Text style={styles.remarkWarnDetail} numberOfLines={2}>
+                      {item.remark_warnings[0].detail}
+                    </Text>
+                  )}
+                </View>
+              )}
             </View>
             )}
               </>
@@ -2276,6 +2363,50 @@ const styles = StyleSheet.create({
     color: '#64748b',
     lineHeight: 18,
   },
+  remarkWarnBanner: {
+    marginTop: 8,
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    borderRadius: 14,
+    padding: 12,
+    gap: 6,
+  },
+  remarkWarnHeader: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#92400e',
+  },
+  remarkWarnChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  remarkWarnChip: {
+    backgroundColor: '#fef3c7',
+    borderWidth: 1,
+    borderColor: '#f59e0b',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  remarkWarnChipHigh: {
+    backgroundColor: '#fee2e2',
+    borderColor: '#f87171',
+  },
+  remarkWarnChipText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#92400e',
+  },
+  remarkWarnChipTextHigh: {
+    color: '#b91c1c',
+  },
+  remarkWarnDetail: {
+    fontSize: 11.5,
+    color: '#78350f',
+    lineHeight: 16,
+  },
 
   // 공통 카드
   card: {
@@ -2747,6 +2878,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#eff6ff',
     borderColor: '#93c5fd',
   },
+  timelineRowCancelled: {
+    backgroundColor: '#fff1f2',
+    borderColor: '#fda4af',
+  },
   timelineRoundBadge: {
     width: 38,
     height: 38,
@@ -2757,6 +2892,9 @@ const styles = StyleSheet.create({
   },
   timelineRoundBadgeCurrent: {
     backgroundColor: '#2563eb',
+  },
+  timelineRoundBadgeCancelled: {
+    backgroundColor: '#e11d48',
   },
   timelineRoundText: {
     fontSize: 12.5,
@@ -2775,6 +2913,32 @@ const styles = StyleSheet.create({
     color: '#1d4ed8',
     fontSize: 15.5,
     fontWeight: '900',
+  },
+  timelinePriceCancelled: {
+    color: '#be123c',
+  },
+  timelineStatusCancelled: {
+    color: '#e11d48',
+    fontWeight: '800',
+  },
+  curstSummaryBox: {
+    marginTop: 8,
+    backgroundColor: '#f8fafc',
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    gap: 4,
+  },
+  curstSummaryLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#334155',
+  },
+  curstSummaryText: {
+    fontSize: 12,
+    color: '#475569',
+    lineHeight: 17,
   },
   timelineDate: {
     fontSize: 11.5,
