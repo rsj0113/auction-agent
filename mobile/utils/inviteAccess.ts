@@ -92,7 +92,8 @@ function getVerifyEndpoint(): string {
  * 클라이언트 번들에 고정 코드를 내장하지 않고 서버(Vercel Serverless + Supabase)에서 검증한다.
  */
 export async function verifyInviteCodeOnServer(
-  rawCode: string
+  rawCode: string,
+  auth?: { userId?: string; accessToken?: string }
 ): Promise<{ ok: boolean; entitlement?: InviteEntitlement; error?: string }> {
   const code = rawCode.trim().toUpperCase();
   if (!code) {
@@ -101,13 +102,21 @@ export async function verifyInviteCodeOnServer(
 
   try {
     const deviceId = await getOrCreateDeviceId();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    if (auth?.accessToken) {
+      headers.Authorization = `Bearer ${auth.accessToken}`;
+    }
     const res = await fetch(getVerifyEndpoint(), {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ code, deviceId }),
+      headers,
+      body: JSON.stringify({
+        code,
+        deviceId,
+        userId: auth?.userId || undefined,
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.unlocked) {

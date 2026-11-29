@@ -1,15 +1,20 @@
-import { Platform } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ExpoLinking from 'expo-linking';
 import { FeedItem } from '../types/feed';
 import { getSupabaseConfig } from './supabase';
 
 const AUTH_SESSION_STORAGE_KEY = '@easy_auction_auth_session_v1';
+
+export type AuthProvider = 'kakao' | 'apple' | 'email';
 
 export interface SupabaseAuthSession {
   accessToken: string;
   refreshToken: string;
   userId: string;
   email: string;
+  provider?: AuthProvider;
+  nickname?: string;
   expiresAt: number; // unix epoch ms
 }
 
@@ -37,6 +42,142 @@ export async function saveAuthSession(session: SupabaseAuthSession | null): Prom
       await AsyncStorage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
     }
   } catch {}
+}
+
+function normalizeProvider(raw: unknown): AuthProvider {
+  if (raw === 'kakao' || raw === 'apple') return raw;
+  return 'email';
+}
+
+function getOAuthRedirectUrl(): string {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    return `${window.location.origin}/favorites`;
+  }
+  return ExpoLinking.createURL('/favorites');
+}
+
+export interface SocialSignInResult {
+  ok: boolean;
+  redirected?: boolean;
+  notConfigured?: boolean;
+  error?: string;
+}
+
+async function signInWithOAuthProvider(provider: 'kakao' | 'apple'): Promise<SocialSignInResult> {
+  const { enabled, url } = getSupabaseConfig();
+  if (!enabled) {
+    return {
+      ok: false,
+      notConfigured: true,
+      error: '준비 중 · Supabase 연결 후 활성화됩니다.',
+    };
+  }
+
+  const redirectTo = getOAuthRedirectUrl();
+  const authUrl = `${url}/auth/v1/authorize?provider=${encodeURIComponent(
+    provider
+  )}&redirect_to=${encodeURIComponent(redirectTo)}`;
+
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.location.assign(authUrl);
+      return { ok: true, redirected: true };
+    }
+    await Linking.openURL(authUrl);
+    return { ok: true, redirected: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || '소셜 로그인 창을 열지 못했습니다.',
+    };
+  }
+}
+
+/** 15단계: 카카오 1초 로그인 (Supabase 미연결 시 네트워크 요청 없이 안내 반환) */
+export async function signInWithKakao(): Promise<SocialSignInResult> {
+  return signInWithOAuthProvider('kakao');
+}
+
+/** 15단계: 애플 로그인 (Supabase 미연결 시 네트워크 요청 없이 안내 반환) */
+export async function signInWithApple(): Promise<SocialSignInResult> {
+  return signInWithOAuthProvider('apple');
+}
+
+/** OAuth 리다이렉트 복귀 URL(#access_token=... 또는 ?code=...)에서 세션 복원 */
+export async function completeOAuthFromUrl(rawUrl?: string): Promise<SupabaseAuthSession | null> {
+  const { enabled, url, anonKey } = getSupabaseConfig();
+  if (!enabled) return null;
+
+  const targetUrl =
+    rawUrl || (Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.href : '');
+  if (!targetUrl) return null;
+
+  try {
+    const hashIdx = targetUrl.indexOf('#');
+    const queryIdx = targetUrl.indexOf('?');
+    const hashParams = new URLSearchParams(hashIdx >= 0 ? targetUrl.slice(hashIdx + 1) : '');
+    const queryParams = new URLSearchParams(
+      queryIdx >= 0 ? targetUrl.slice(queryIdx + 1, hashIdx >= 0 ? hashIdx : undefined) : ''
+    );
+
+    const accessToken = hashParams.get('access_token') || queryParams.get('access_token') || '';
+    const refreshToken = hashParams.get('refresh_token') || queryParams.get('refresh_token') || '';
+    const expiresIn = Number(hashParams.get('expires_in') || queryParams.get('expires_in') || 3600);
+    if (!accessToken) return null;
+
+    const userRes = await fetch(`${url}/auth/v1/user`, {
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    if (!userRes.ok) return null;
+    const userData = await userRes.json();
+    if (!userData?.id) return null;
+
+    const meta = userData.user_metadata || {};
+    const appMeta = userData.app_metadata || {};
+    const session: SupabaseAuthSession = {
+      accessToken,
+      refreshToken,
+      userId: String(userData.id),
+      email: String(userData.email || ''),
+      provider: normalizeProvider(appMeta.provider),
+      nickname: String(meta.nickname || meta.name || meta.full_name || ''),
+      expiresAt: Date.now() + expiresIn * 1000,
+    };
+    await saveAuthSession(session);
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && hashIdx >= 0) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+export async function getSession(): Promise<SupabaseAuthSession | null> {
+  const stored = await loadStoredAuthSession();
+  if (!stored) return null;
+  return ensureFreshSession(stored);
+}
+
+export async function signOut(): Promise<void> {
+  const stored = await loadStoredAuthSession();
+  const { enabled, url, anonKey } = getSupabaseConfig();
+  await saveAuthSession(null);
+  if (enabled && stored?.accessToken) {
+    try {
+      await fetch(`${url}/auth/v1/logout`, {
+        method: 'POST',
+        headers: {
+          apikey: anonKey,
+          Authorization: `Bearer ${stored.accessToken}`,
+        },
+      });
+    } catch {}
+  }
 }
 
 /** Supabase Auth: 이메일 OTP(6자리 인증번호) 발송 */

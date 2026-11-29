@@ -47,7 +47,41 @@ function loadEnvRegistry() {
   return merged;
 }
 
-async function verifyAgainstSupabase(code, deviceId) {
+function mapInviteToEntitlementPlan(code, rawPlan) {
+  const upper = String(code || '').trim().toUpperCase();
+  const planStr = String(rawPlan || '').trim().toLowerCase();
+  if (upper === 'TRIAL7DAY' || planStr === 'trial_7d' || planStr === 'trial') {
+    return 'trial';
+  }
+  if (planStr === 'pro_monthly' || planStr === 'pro_yearly') {
+    return planStr;
+  }
+  return 'free';
+}
+
+async function resolveVerifiedUserId(url, serviceKey, authHeader, fallbackUserId) {
+  const bearer = String(authHeader || '').replace(/^Bearer\s+/i, '').trim();
+  if (bearer && url && serviceKey) {
+    try {
+      const resp = await fetch(`${url}/auth/v1/user`, {
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${bearer}`,
+        },
+      });
+      if (resp.ok) {
+        const user = await resp.json();
+        if (user && typeof user.id === 'string' && user.id) {
+          return user.id;
+        }
+      }
+    } catch {}
+  }
+  const cleanId = String(fallbackUserId || '').trim();
+  return /^[0-9a-f-]{36}$/i.test(cleanId) ? cleanId : null;
+}
+
+async function verifyAgainstSupabase(code, deviceId, userId, authHeader) {
   const url = (process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || '')
     .trim()
     .replace(/\/$/, '');
@@ -87,6 +121,8 @@ async function verifyAgainstSupabase(code, deviceId) {
       ? new Date(Date.now() + row.duration_days * 86_400_000).toISOString()
       : null;
 
+  const verifiedUserId = await resolveVerifiedUserId(url, serviceKey, authHeader, userId);
+
   // 사용 횟수 증가 및 권한 이력 기록 (실패해도 인증은 유지)
   try {
     await fetch(`${url}/rest/v1/invite_codes?code=eq.${encodeURIComponent(code)}`, {
@@ -94,16 +130,42 @@ async function verifyAgainstSupabase(code, deviceId) {
       headers,
       body: JSON.stringify({ used_count: Number(row.used_count || 0) + 1 }),
     });
+    // 12단계 하위호환 이력
     await fetch(`${url}/rest/v1/user_entitlements`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
+        user_id: verifiedUserId,
         device_id: deviceId || null,
         invite_code: code,
         plan: row.plan || 'beta_free',
         expires_at: expiresAt,
       }),
     });
+    // 15단계 단일 기준 entitlements upsert (로그인 유저인 경우)
+    if (verifiedUserId) {
+      const entPlan = mapInviteToEntitlementPlan(code, row.plan);
+      await fetch(`${url}/rest/v1/entitlements?on_conflict=user_id,plan,source`, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          Prefer: 'resolution=merge-duplicates',
+        },
+        body: JSON.stringify({
+          user_id: verifiedUserId,
+          plan: entPlan,
+          source: 'invite_code',
+          status: 'active',
+          expires_at: expiresAt,
+          updated_at: new Date().toISOString(),
+        }),
+      });
+      await fetch(`${url}/rest/v1/profiles?id=eq.${encodeURIComponent(verifiedUserId)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ invite_code: code }),
+      });
+    }
   } catch {}
 
   return {
@@ -124,7 +186,7 @@ async function verifyAgainstSupabase(code, deviceId) {
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Cache-Control', 'no-store');
 
   if (req.method === 'OPTIONS') {
@@ -146,6 +208,8 @@ module.exports = async function handler(req, res) {
     .trim()
     .toUpperCase();
   const deviceId = String((body && body.deviceId) || '').trim();
+  const userId = String((body && body.userId) || '').trim();
+  const authHeader = req.headers && req.headers.authorization;
 
   if (!code || code.length < 4 || code.length > 40) {
     return res.status(400).json({
@@ -157,7 +221,7 @@ module.exports = async function handler(req, res) {
 
   // 1순위: Supabase invite_codes 테이블 실시간 검증 (환경변수 설정 시)
   try {
-    const sbResult = await verifyAgainstSupabase(code, deviceId);
+    const sbResult = await verifyAgainstSupabase(code, deviceId, userId, authHeader);
     if (sbResult) {
       if (sbResult.ok) return res.status(200).json(sbResult.payload);
       return res.status(sbResult.status || 403).json({

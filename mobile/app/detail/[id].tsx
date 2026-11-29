@@ -169,7 +169,8 @@ export default function DetailScreen() {
   const router = useRouter();
   const { width: winWidth } = useWindowDimensions();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { isFavorite, toggleFavorite } = useFavorites();
+  const { isFavorite, toggleFavorite, authSession, entitlementState, refreshEntitlement } =
+    useFavorites();
 
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [loanPreset, setLoanPreset] = useState<LoanPreset>('normal');
@@ -274,12 +275,18 @@ export default function DetailScreen() {
     setIsVerifyingInvite(true);
     setInviteError('');
     try {
-      const result = await verifyInviteCodeOnServer(inviteCodeInput);
+      const result = await verifyInviteCodeOnServer(inviteCodeInput, {
+        userId: authSession?.userId,
+        accessToken: authSession?.accessToken,
+      });
       if (!result.ok || !result.entitlement) {
         setInviteError(result.error || '초대 코드가 올바르지 않습니다. 다시 확인해 주세요.');
         return;
       }
       setEntitlement(result.entitlement);
+      if (authSession) {
+        await refreshEntitlement();
+      }
       setInviteModalVisible(false);
       setInviteCodeInput('');
     } finally {
@@ -520,7 +527,8 @@ export default function DetailScreen() {
   const sourceMeta = getSourceBadgeMeta(item);
   const isLease = isOnbidLease(item);
   const isOnbid = isOnbidItem(item);
-  const isPremiumLocked = !isLease && !isFreePreview && !isUnlocked;
+  const isCloudUnlocked = Boolean(entitlementState?.unlocked);
+  const isPremiumLocked = !isLease && !isFreePreview && !isUnlocked && !isCloudUnlocked;
   const onbid = item.onbid_info;
   const photos = item.photos && item.photos.length > 0 ? item.photos : [item.photo_url];
   const rawData = item.raw_court_data;

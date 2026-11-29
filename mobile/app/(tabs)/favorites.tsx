@@ -20,6 +20,7 @@ import { useFeed } from '../../context/FeedContext';
 import { formatSaleDateChip } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, isOnbidLease } from '../../utils/sourceBadge';
 import { markAppNavigation } from '../../utils/browseState';
+import { formatEntitlementLabel } from '../../lib/entitlements';
 
 export default function FavoritesScreen() {
   const router = useRouter();
@@ -29,7 +30,11 @@ export default function FavoritesScreen() {
     toggleFavorite,
     cloudAvailable,
     authSession,
+    entitlementState,
+    profileNickname,
     isSyncing,
+    signInKakao,
+    signInApple,
     sendLoginCode,
     confirmLoginCode,
     signOutAccount,
@@ -43,7 +48,10 @@ export default function FavoritesScreen() {
   const [syncInput, setSyncInput] = useState('');
   const [syncFeedback, setSyncFeedback] = useState('');
 
-  // Supabase 이메일 OTP 로그인 모달 (클라우드 연결 시)
+  // 소셜 로그인 안내 문구 (Supabase 미연결 시 '준비 중' 안내)
+  const [socialNotice, setSocialNotice] = useState('');
+
+  // 보조 이메일 OTP 로그인 모달 (클라우드 연결 시)
   const [authModalVisible, setAuthModalVisible] = useState(false);
   const [authEmail, setAuthEmail] = useState('');
   const [authOtp, setAuthOtp] = useState('');
@@ -106,85 +114,128 @@ export default function FavoritesScreen() {
     }
   };
 
-  const renderSyncHeader = () => (
-    <View style={styles.headerBlock}>
-      {/* 11단계: 유저별 계정 & 기기 간 관심매물 동기화 바 */}
-      <View style={styles.syncCard}>
-        <View style={styles.syncTopRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.syncTitle}>
-              {authSession
-                ? `☁️ ${authSession.email}`
-                : cloudAvailable
-                ? '☁️ 계정 로그인으로 기기 간 자동 동기화'
-                : '🔄 기기 간 관심 매물 동기화'}
-            </Text>
-            <Text style={styles.syncSub}>
-              {authSession
-                ? isSyncing
-                  ? '클라우드와 관심 매물을 동기화하는 중...'
-                  : '아이폰·PC 어디서나 찜 목록이 자동 연동돼요.'
-                : cloudAvailable
-                ? '이메일 인증 한 번으로 폰·PC 찜 목록을 자동 동기화해요.'
-                : '아이폰 ↔ PC 이동 시 동기화 코드로 1초 만에 찜 목록을 옮길 수 있어요.'}
-            </Text>
-          </View>
-        </View>
+  const handleSocialLogin = async (provider: 'kakao' | 'apple') => {
+    setSocialNotice('');
+    if (!cloudAvailable) {
+      setSocialNotice('⏳ 준비 중 · Supabase 연결 후 카카오·애플 로그인이 활성화됩니다.');
+      return;
+    }
+    const res = provider === 'kakao' ? await signInKakao() : await signInApple();
+    if (!res.ok) {
+      setSocialNotice(res.error || '소셜 로그인을 시작하지 못했습니다.');
+    }
+  };
 
-        <View style={styles.syncActionsRow}>
-          {cloudAvailable && !authSession && (
+  const renderSyncHeader = () => {
+    const providerLabel =
+      authSession?.provider === 'kakao'
+        ? '카카오'
+        : authSession?.provider === 'apple'
+        ? 'Apple'
+        : '이메일';
+    const displayName = profileNickname || authSession?.nickname || authSession?.email || '이지경매 회원';
+    const entLabel = formatEntitlementLabel(entitlementState);
+
+    return (
+      <View style={styles.headerBlock}>
+        {/* 15단계: 카카오·애플 소셜 로그인 + 이용권 상태 + 기기 간 관심매물 동기화 바 */}
+        <View style={styles.syncCard}>
+          <View style={styles.syncTopRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.syncTitle}>
+                {authSession
+                  ? `☁️ ${displayName} (${providerLabel})`
+                  : '☁️ 로그인하고 찜 · 이용권 동기화'}
+              </Text>
+              <Text style={styles.syncSub}>
+                {authSession
+                  ? isSyncing
+                    ? '클라우드와 관심 매물을 동기화하는 중...'
+                    : `${entLabel} · 폰과 PC에서 자동 연동돼요.`
+                  : cloudAvailable
+                  ? '카카오·Apple 로그인 한 번으로 찜 목록과 이용권을 자동 동기화해요.'
+                  : '지금은 기기 저장 모드로 동작 중이며, 아래 동기화 코드로 1초 이동이 가능해요.'}
+              </Text>
+            </View>
+          </View>
+
+          {!authSession && (
+            <View style={styles.socialLoginGroup}>
+              <View style={styles.socialBtnRow}>
+                <TouchableOpacity
+                  style={styles.kakaoBtn}
+                  onPress={() => handleSocialLogin('kakao')}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.kakaoBtnText}>💬 카카오로 1초 로그인</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.appleBtn}
+                  onPress={() => handleSocialLogin('apple')}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.appleBtnText}> Apple로 계속하기</Text>
+                </TouchableOpacity>
+              </View>
+              {!!socialNotice && <Text style={styles.socialNoticeText}>{socialNotice}</Text>}
+              {cloudAvailable && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setAuthMessage('');
+                    setAuthModalVisible(true);
+                  }}
+                  activeOpacity={0.7}
+                  style={styles.emailFallbackLink}
+                >
+                  <Text style={styles.emailFallbackLinkText}>이메일로 계속하기 (보조)</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+
+          <View style={styles.syncActionsRow}>
+            {authSession && (
+              <>
+                <TouchableOpacity
+                  style={styles.syncPrimaryBtn}
+                  onPress={syncNow}
+                  disabled={isSyncing}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.syncPrimaryBtnText}>
+                    {isSyncing ? '동기화 중...' : '지금 동기화'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.syncSecondaryBtn}
+                  onPress={signOutAccount}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.syncSecondaryBtnText}>로그아웃</Text>
+                </TouchableOpacity>
+              </>
+            )}
             <TouchableOpacity
-              style={styles.syncPrimaryBtn}
+              style={styles.syncSecondaryBtn}
               onPress={() => {
-                setAuthMessage('');
-                setAuthModalVisible(true);
+                setSyncFeedback('');
+                setSyncModalVisible(true);
               }}
               activeOpacity={0.85}
             >
-              <Text style={styles.syncPrimaryBtnText}>이메일 로그인</Text>
+              <Text style={styles.syncSecondaryBtnText}>📋 코드 백업 · 복원</Text>
             </TouchableOpacity>
-          )}
-          {cloudAvailable && authSession && (
-            <>
-              <TouchableOpacity
-                style={styles.syncPrimaryBtn}
-                onPress={syncNow}
-                disabled={isSyncing}
-                activeOpacity={0.85}
-              >
-                <Text style={styles.syncPrimaryBtnText}>
-                  {isSyncing ? '동기화 중...' : '지금 동기화'}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.syncSecondaryBtn}
-                onPress={signOutAccount}
-                activeOpacity={0.85}
-              >
-                <Text style={styles.syncSecondaryBtnText}>로그아웃</Text>
-              </TouchableOpacity>
-            </>
-          )}
-          <TouchableOpacity
-            style={styles.syncSecondaryBtn}
-            onPress={() => {
-              setSyncFeedback('');
-              setSyncModalVisible(true);
-            }}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.syncSecondaryBtnText}>📋 코드 백업 · 복원</Text>
-          </TouchableOpacity>
+          </View>
         </View>
-      </View>
 
-      {favorites.length > 0 && (
-        <Text style={styles.headerCount}>
-          총 <Text style={{ color: '#2563eb', fontWeight: '800' }}>{favorites.length}건</Text>의 찜한 매물
-        </Text>
-      )}
-    </View>
-  );
+        {favorites.length > 0 && (
+          <Text style={styles.headerCount}>
+            총 <Text style={{ color: '#2563eb', fontWeight: '800' }}>{favorites.length}건</Text>의 찜한 매물
+          </Text>
+        )}
+      </View>
+    );
+  };
 
   const renderItem = ({ item }: { item: FeedItem }) => {
     const sourceMeta = getSourceBadgeMeta(item);
@@ -439,6 +490,65 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
+  },
+  socialLoginGroup: {
+    gap: 8,
+  },
+  socialBtnRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  kakaoBtn: {
+    flex: 1,
+    minWidth: 145,
+    backgroundColor: '#FEE500',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kakaoBtnText: {
+    color: '#191919',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  appleBtn: {
+    flex: 1,
+    minWidth: 145,
+    backgroundColor: '#000000',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  appleBtnText: {
+    color: '#ffffff',
+    fontSize: 12.5,
+    fontWeight: '800',
+  },
+  socialNoticeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#b45309',
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  emailFallbackLink: {
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
+  },
+  emailFallbackLinkText: {
+    fontSize: 12,
+    color: '#64748b',
+    textDecorationLine: 'underline',
+    fontWeight: '600',
   },
   syncPrimaryBtn: {
     backgroundColor: '#1C1917',
