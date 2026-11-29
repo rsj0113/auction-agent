@@ -31,6 +31,7 @@ import {
   loadBrowseState,
   markAppNavigation,
   consumeSkipOnboardingFlag,
+  consumeReturningFromDetail,
 } from '../../utils/browseState';
 import {
   estimateQuickEquity,
@@ -66,7 +67,7 @@ type FilterType =
   | 'seoul'
   | 'gyeonggi';
 type SourceFilterType = 'sale_all' | 'auction' | 'onbid_sale' | 'onbid_lease';
-type UsageFilterType = 'all' | '아파트' | '빌라' | '주택' | '오피스텔' | '상가' | '토지';
+type UsageFilterType = 'all' | '아파트' | '빌라' | '주택' | '오피스텔' | '상가' | '토지' | '기타';
 type YieldSegmentType = 'all' | 'high' | 'mid' | 'general';
 type YieldFilterType = 'all' | 'y6' | 'y8' | 'y10';
 type EquityFilterType = 'all' | 'e50' | 'e100';
@@ -146,6 +147,7 @@ export default function FeedScreen() {
   const [visibleCount, setVisibleCount] = useState(LIST_PAGE_SIZE);
   const [activeCardIndex, setActiveCardIndex] = useState(0);
   const [selectedMapItem, setSelectedMapItem] = useState<FeedItem | null>(null);
+  const [isFiltersExpanded, setIsFiltersExpanded] = useState(false);
 
   const listRef = useRef<FlatList<FeedItem>>(null);
   const cardListRef = useRef<FlatList<FeedItem>>(null);
@@ -160,12 +162,13 @@ export default function FeedScreen() {
   // '오늘의 추천' 엄선 TOP 12 큐레이션
   const curatedItems = useMemo(() => buildCuratedTopItems(items, 12), [items]);
 
-  // AsyncStorage / sessionStorage에서 저장된 보기 모드·필터·스크롤 상태 복원
+  // 16단계: 첫 진입은 항상 '오늘의 추천'(card) 고정, 상세에서 돌아올 때만 직전 탐색 상태 복원
   useEffect(() => {
     (async () => {
       try {
-        const savedBrowse = loadBrowseState();
-        const skipOnboarding = consumeSkipOnboardingFlag();
+        const returningFromDetail = consumeReturningFromDetail();
+        const savedBrowse = returningFromDetail ? loadBrowseState() : null;
+        consumeSkipOnboardingFlag();
 
         if (savedBrowse) {
           skipNextVisibleResetRef.current = true;
@@ -191,21 +194,13 @@ export default function FeedScreen() {
           return;
         }
 
-        const saved = await AsyncStorage.getItem(VIEW_MODE_STORAGE_KEY);
-        if (saved === 'list' || saved === 'card' || saved === 'map') {
-          setViewMode(saved);
-          setShowOnboarding(false);
-        } else if (skipOnboarding) {
-          // 외부 링크(/detail/[id]) 직접 진입 후 '홈으로' 클릭 시 온보딩 없이 바로 오늘의 추천 피드 표시
-          setViewMode('card');
-          setShowOnboarding(false);
-          await AsyncStorage.setItem(VIEW_MODE_STORAGE_KEY, 'card');
-        } else {
-          setShowOnboarding(true);
-        }
+        // 첫 진입: 이전 localStorage/AsyncStorage 흔적이 있어도 오늘의 추천(card) 먼저 노출
+        setViewMode('card');
+        setShowOnboarding(false);
       } catch (err) {
         console.error('Failed to load viewMode:', err);
-        setShowOnboarding(true);
+        setViewMode('card');
+        setShowOnboarding(false);
       } finally {
         setIsModeLoaded(true);
       }
@@ -1333,6 +1328,67 @@ export default function FeedScreen() {
             )}
           </View>
 
+          {/* 16단계: 접이식 필터 토글 바 (기본 접힘 → 모바일 진입 즉시 매물 카드 노출) */}
+          {(() => {
+            const activeChips: string[] = [];
+            if (activeSourceFilter !== 'sale_all') {
+              activeChips.push(
+                activeSourceFilter === 'auction' ? '법원경매' : activeSourceFilter === 'onbid_sale' ? '공매(매각)' : '공매(임대)'
+              );
+            }
+            if (activeYieldSegment !== 'all') {
+              activeChips.push(activeYieldSegment === 'high' ? '고수익' : activeYieldSegment === 'mid' ? '중수익' : '일반');
+            }
+            if (activeUsageFilter !== 'all') activeChips.push(activeUsageFilter);
+            if (activeYieldFilter !== 'all') activeChips.push(activeYieldFilter.replace('y', '연') + '%↑');
+            if (activeEquityFilter !== 'all') activeChips.push(activeEquityFilter === 'e50' ? '5천만↓' : '1억↓');
+            if (activeFilter !== 'all') activeChips.push(activeFilter);
+
+            return (
+              <View style={styles.filterToggleRow}>
+                <View style={styles.filterSummaryLeft}>
+                  <Text style={styles.filterCountText}>
+                    매물 <Text style={{ color: '#0F172A', fontWeight: '800' }}>{filteredItems.length.toLocaleString()}</Text>건
+                  </Text>
+                  {activeChips.length > 0 && (
+                    <Text style={styles.filterActiveTag} numberOfLines={1}>
+                      · 필터 {activeChips.length}개 ({activeChips.slice(0, 2).join(', ')}{activeChips.length > 2 ? '…' : ''})
+                    </Text>
+                  )}
+                </View>
+                <View style={styles.filterToggleActions}>
+                  {activeChips.length > 0 && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        setActiveSourceFilter('sale_all');
+                        setActiveYieldSegment('all');
+                        setActiveUsageFilter('all');
+                        setActiveYieldFilter('all');
+                        setActiveEquityFilter('all');
+                        setActiveFilter('all');
+                      }}
+                      style={styles.filterResetBtn}
+                      activeOpacity={0.75}
+                    >
+                      <Text style={styles.filterResetBtnText}>초기화</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    onPress={() => setIsFiltersExpanded((prev) => !prev)}
+                    style={[styles.filterToggleBtn, isFiltersExpanded && styles.filterToggleBtnOpen]}
+                    activeOpacity={0.75}
+                  >
+                    <Text style={[styles.filterToggleBtnText, isFiltersExpanded && styles.filterToggleBtnTextOpen]}>
+                      {isFiltersExpanded ? '필터 닫기 ▴' : `필터 열기${activeChips.length > 0 ? ` (${activeChips.length})` : ''} ▾`}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            );
+          })()}
+
+          {isFiltersExpanded && (
+            <>
           {/* 0행 (매각 전용, 최상단 핵심 정체성): 수익률 높은 매물 vs 일반·시세차익 매물 구분 세그먼트 */}
           {activeSourceFilter !== 'onbid_lease' && (
             <ScrollView
@@ -1432,6 +1488,7 @@ export default function FeedScreen() {
               { type: '오피스텔', label: `오피스텔 ${usageCounts['오피스텔'] || 0}` },
               { type: '상가', label: `상가 ${usageCounts['상가'] || 0}` },
               { type: '토지', label: `토지 ${usageCounts['토지'] || 0}` },
+              { type: '기타', label: `기타 ${usageCounts['기타'] || 0}` },
             ]}
             keyExtractor={(i) => i.type}
             renderItem={({ item }) => {
@@ -1599,6 +1656,8 @@ export default function FeedScreen() {
                 })}
               </ScrollView>
             </View>
+          )}
+            </>
           )}
         </View>
       )}
@@ -2447,6 +2506,67 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#f1f5f9',
     gap: 6,
+  },
+  filterToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    gap: 8,
+  },
+  filterSummaryLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minWidth: 0,
+  },
+  filterCountText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  filterActiveTag: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#2563EB',
+    flexShrink: 1,
+  },
+  filterToggleActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  filterResetBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+  },
+  filterResetBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  filterToggleBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  filterToggleBtnOpen: {
+    backgroundColor: '#1C1917',
+    borderColor: '#1C1917',
+  },
+  filterToggleBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1E293B',
+  },
+  filterToggleBtnTextOpen: {
+    color: '#FFFFFF',
   },
   filterList: {
     paddingHorizontal: 16,

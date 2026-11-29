@@ -599,6 +599,16 @@ def determine_difficulty(
                 0,
             )
 
+    # 특별매각조건 · 미동기화 권리 방어 (절대 GREEN/권리 심플로 표기하지 않음)
+    has_special_cond = any(k in remarks or k in special for k in ("특별매각조건", "대항력 포기", "대항력포기", "확약서", "special_condition"))
+    rights_raw = (row.get("rights_list") or "").strip()
+    is_syncing_rights = ("동기화" in ai_verdict) or ((not rights_raw or rights_raw == "[]") and not remarks and not row.get("curst_checked"))
+
+    if has_special_cond:
+        return "YELLOW", "INTERMEDIATE", "특별매각조건 확인 필요 (대항력 포기·조건부 매각)", 0
+    if is_syncing_rights:
+        return "YELLOW", "INTERMEDIATE", "권리 정보 확인 중 · 상세 현황조사서 체크 필요", 0
+
     # AI 등급/판정 기반 (임차인·특수권리 없는 경우)
     if ai_grade in ("S", "A") or "안전" in ai_verdict or "SAFE" in ai_verdict or "소멸" in ai_verdict:
         return "GREEN", "BEGINNER", "임차인 0명 · 추가 인수금 0원 (권리 심플)", 0
@@ -650,6 +660,29 @@ def extract_remark_warnings(remarks: str = "", curst_summary: str = "", special_
     return warnings[:6]
 
 
+def _annotate_price_increase_reasons(history: list[dict], remarks: str = "", special_rights_str: str = "") -> list[dict]:
+    """이전 차수보다 최저가가 상승한 행에 사유 배지(기일변경/재매각/신건·재산정/최저가 상승)를 부착한다."""
+    has_resale = ("재매각" in (remarks or "")) or ("재매각" in (special_rights_str or "")) or ("\"resale\"" in (special_rights_str or ""))
+    prev_price = 0
+    for idx, h in enumerate(history):
+        prc = int(h.get("price") or 0)
+        if idx > 0 and prev_price > 0 and prc > prev_price:
+            ev = str(h.get("event_type") or "")
+            st = str(h.get("status") or "")
+            if ev == "CHANGED" or "변경" in st:
+                reason = "기일변경"
+            elif "취소" in st or has_resale:
+                reason = "재매각"
+            elif int(h.get("ratio_pct") or 0) >= 98:
+                reason = "신건/재산정"
+            else:
+                reason = "최저가 상승"
+            h["reason_badge"] = reason
+        if prc > 0:
+            prev_price = prc
+    return history
+
+
 def build_bid_history(
     appraisal: int,
     min_bid: int,
@@ -657,6 +690,8 @@ def build_bid_history(
     prev_min_bid: int,
     auction_date: str,
     bid_history_json: str = "",
+    remarks: str = "",
+    special_rights_str: str = "",
 ) -> list[dict]:
     """실제 법원 기일내역(bid_history_json)을 우선 사용하고, 없을 때만 유찰 횟수 기반 추정치를 생성"""
     if bid_history_json and bid_history_json not in ("[]", "null"):
@@ -684,10 +719,10 @@ def build_bid_history(
                         "note": str(h.get("note") or ""),
                     })
                 if out:
-                    has_special_ev = any(x.get("event_type") in ("CANCELLED", "SOLD") for x in out)
+                    has_special_ev = any(x.get("event_type") in ("CANCELLED", "SOLD", "CHANGED") for x in out)
                     if len(out) > 6 and not has_special_ev:
                         out = [out[0]] + out[-5:]
-                    return out
+                    return _annotate_price_increase_reasons(out, remarks, special_rights_str)
         except Exception:
             pass
 
@@ -742,7 +777,7 @@ def build_bid_history(
 
     if len(history) > 5:
         history = [history[0]] + history[-4:]
-    return history
+    return _annotate_price_increase_reasons(history, remarks, special_rights_str)
 
 
 def load_reference_indexes(conn: sqlite3.Connection) -> tuple[dict, dict, dict]:
@@ -1379,10 +1414,13 @@ def generate_feed(limit: int | None = None) -> list[dict]:
         # AI 권리분석 리포트 & 임차인 파싱 결과는 상단에서 이미 산출됨
         effective_assumed_deposit = max(assumed_deposit, senior_assumed_dep)
 
+        raw_verdict = str(row.get("ai_verdict") or ai_report.get("verdict") or "")
+        if "동기화" in raw_verdict:
+            raw_verdict = "권리 정보 확인 중 · 매각물건명세서·현황조사서 세부 확인 필요"
         ai_analysis = {
             "score": int(row.get("ai_score") or ai_report.get("score") or 0),
             "grade": str(row.get("ai_grade") or ai_report.get("grade") or ""),
-            "verdict": str(row.get("ai_verdict") or ai_report.get("verdict") or ""),
+            "verdict": raw_verdict,
             "suggested_bid": str(row.get("ai_suggested_bid") or ai_report.get("suggested_bid") or ""),
             "expected_yield": str(ai_report.get("expected_yield") or ""),
             "key_points": ai_report.get("key_points") if isinstance(ai_report.get("key_points"), list) else [],
@@ -1404,6 +1442,8 @@ def generate_feed(limit: int | None = None) -> list[dict]:
             prev_min_bid,
             auction_date_str,
             bid_history_json=row.get("bid_history_json") or "",
+            remarks=row.get("remarks") or "",
+            special_rights_str=str(row.get("special_rights") or ""),
         )
 
         # 비고·현황조사서 리스크 자동 경고

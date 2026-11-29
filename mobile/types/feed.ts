@@ -118,6 +118,7 @@ export interface BidHistoryItem {
   date: string;
   event_type?: string;
   note?: string;
+  reason_badge?: string;
 }
 
 export interface RentalEstimate {

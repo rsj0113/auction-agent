@@ -18,7 +18,7 @@ export interface SavedBrowseState {
     | 'budget_mid'
     | 'seoul'
     | 'gyeonggi';
-  activeUsageFilter: 'all' | '아파트' | '빌라' | '주택' | '오피스텔' | '상가' | '토지';
+  activeUsageFilter: 'all' | '아파트' | '빌라' | '주택' | '오피스텔' | '상가' | '토지' | '기타';
   activeYieldSegment: 'all' | 'high' | 'mid' | 'general';
   activeYieldFilter: 'all' | 'y6' | 'y8' | 'y10';
   activeEquityFilter: 'all' | 'e50' | 'e100';
@@ -57,6 +57,27 @@ export function loadBrowseState(): SavedBrowseState | null {
     } catch {}
   }
   return memoryBrowseState;
+}
+
+const RETURNING_FROM_DETAIL_KEY = 'easy_auction_returning_from_detail_v1';
+
+export function markReturningFromDetail(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(RETURNING_FROM_DETAIL_KEY, '1');
+  } catch {}
+}
+
+export function consumeReturningFromDetail(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const val = window.sessionStorage.getItem(RETURNING_FROM_DETAIL_KEY);
+    if (val === '1') {
+      window.sessionStorage.removeItem(RETURNING_FROM_DETAIL_KEY);
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 export function markAppNavigation(): void {

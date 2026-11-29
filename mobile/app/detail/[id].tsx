@@ -27,7 +27,7 @@ import { formatDDayLabel, formatSaleDateChip, formatShortDateLabel } from '../..
 import { getSourceBadgeMeta, isOnbidItem, isOnbidLease } from '../../utils/sourceBadge';
 import { isFreePreviewCase } from '../../utils/curation';
 import { getBangGongjeInfo, getYieldTierMeta } from '../../utils/investmentMetrics';
-import { didComeFromApp, setSkipOnboardingAndDefaultCard } from '../../utils/browseState';
+import { didComeFromApp, markReturningFromDetail, setSkipOnboardingAndDefaultCard } from '../../utils/browseState';
 import {
   InviteEntitlement,
   isEntitlementActive,
@@ -177,6 +177,7 @@ export default function DetailScreen() {
   const [mciExempt, setMciExempt] = useState(true); // 주거용 기본값: MCI/MCG 방공제 면제 ON
   const [commercialBangDeduct, setCommercialBangDeduct] = useState(false); // 상가 기본값: 방공제 미차감(0원), 보수적 토글 ON 시 차감
   const [isRawExpanded, setIsRawExpanded] = useState(false);
+  const [showFullRawRemarks, setShowFullRawRemarks] = useState(false);
   const [showAllTenants, setShowAllTenants] = useState(false);
   const [isFullRawJsonOpen, setIsFullRawJsonOpen] = useState(false);
 
@@ -470,6 +471,7 @@ export default function DetailScreen() {
 
   const handleReturnHome = () => {
     if (didComeFromApp()) {
+      markReturningFromDetail();
       if (router.canGoBack()) {
         router.back();
         return;
@@ -1516,6 +1518,11 @@ export default function DetailScreen() {
                           >
                             {h.status}
                           </Text>
+                          {!!h.reason_badge && (
+                            <View style={styles.timelineReasonPill}>
+                              <Text style={styles.timelineReasonText}>📈 {h.reason_badge}</Text>
+                            </View>
+                          )}
                         </View>
                       </View>
                     );
@@ -1786,18 +1793,38 @@ export default function DetailScreen() {
                       </View>
                     )}
 
-                    {/* 매각물건명세서 비고 원문 (섹션별 카드) */}
+                    {/* 매각물건명세서 비고 원문 (상단 주의사항 요약과 중복 방지) */}
                     <View style={styles.rawSection}>
-                      <Text style={styles.rawSectionTitle}>📝 매각물건명세서 비고 원문</Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <Text style={styles.rawSectionTitle}>📝 매각물건명세서 비고 원문</Text>
+                        {Array.isArray(item.remark_warnings) && item.remark_warnings.length > 0 && parsedRemarks.length > 0 && (
+                          <TouchableOpacity
+                            onPress={() => setShowFullRawRemarks(!showFullRawRemarks)}
+                            activeOpacity={0.75}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: '#2563eb' }}>
+                              {showFullRawRemarks ? '원문 접기 ▴' : '원문 전체 보기 ▾'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
                       {parsedRemarks.length > 0 ? (
-                        <View style={styles.remarksList}>
-                          {parsedRemarks.map((sec, sIdx) => (
-                            <View key={sIdx} style={styles.remarkSectionCard}>
-                              <Text style={styles.remarkSectionHeading}>{sec.heading}</Text>
-                              <Text style={styles.remarksText}>{sec.body}</Text>
-                            </View>
-                          ))}
-                        </View>
+                        Array.isArray(item.remark_warnings) && item.remark_warnings.length > 0 && !showFullRawRemarks ? (
+                          <View style={styles.remarksBox}>
+                            <Text style={styles.remarksText}>
+                              핵심 주의 문구는 상단 ‘비고 · 현황조사서 주의사항’ 요약 배너에 반영되어 있습니다. 전체 원문이 필요하면 ‘원문 전체 보기’를 눌러 확인하세요.
+                            </Text>
+                          </View>
+                        ) : (
+                          <View style={styles.remarksList}>
+                            {parsedRemarks.map((sec, sIdx) => (
+                              <View key={sIdx} style={styles.remarkSectionCard}>
+                                <Text style={styles.remarkSectionHeading}>{sec.heading}</Text>
+                                <Text style={styles.remarksText}>{sec.body}</Text>
+                              </View>
+                            ))}
+                          </View>
+                        )
                       ) : (
                         <View style={styles.remarksBox}>
                           <Text style={styles.remarksText}>
@@ -1979,9 +2006,9 @@ export default function DetailScreen() {
             onPress={() => toggleFavorite(item)}
             activeOpacity={0.85}
           >
-            <Text style={styles.favActionIcon}>{fav ? '⭐' : '☆'}</Text>
+            <Text style={styles.favActionIcon}>{fav ? '❤️' : '♡'}</Text>
             <Text style={[styles.favActionText, fav && styles.favActionTextActive]}>
-              {fav ? '관심 매물 등록됨' : '관심 매물로 찜하기'}
+              {fav ? '찜 완료' : '찜하기'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -2938,6 +2965,20 @@ const styles = StyleSheet.create({
   timelineStatusCancelled: {
     color: '#e11d48',
     fontWeight: '800',
+  },
+  timelineReasonPill: {
+    marginTop: 3,
+    backgroundColor: '#fef3c7',
+    borderWidth: 1,
+    borderColor: '#f59e0b',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  timelineReasonText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#92400e',
   },
   curstSummaryBox: {
     marginTop: 8,

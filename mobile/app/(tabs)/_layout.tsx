@@ -39,8 +39,8 @@ export default function TabLayout() {
         name="favorites"
         options={{
           title: '관심 매물',
-          tabBarIcon: ({ color }) => (
-            <Text style={{ fontSize: 20 }}>⭐</Text>
+          tabBarIcon: ({ focused }) => (
+            <Text style={{ fontSize: 19 }}>{focused ? '❤️' : '🤍'}</Text>
           ),
           headerTitle: '이지경매 · 관심 매물',
           headerTitleStyle: { fontSize: 18, fontWeight: '800', color: '#111827' },
