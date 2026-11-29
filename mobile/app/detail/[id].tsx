@@ -23,7 +23,7 @@ import { FeedItem, TenantRecord } from '../../types/feed';
 import { useFavorites } from '../../context/FavoritesContext';
 import { useFeed } from '../../context/FeedContext';
 import { fetchItemDetail } from '../../utils/feedLoader';
-import { formatDDayLabel, formatSaleDateChip } from '../../utils/formatDDay';
+import { formatDDayLabel, formatSaleDateChip, formatShortDateLabel } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, isOnbidItem, isOnbidLease } from '../../utils/sourceBadge';
 import { isFreePreviewCase } from '../../utils/curation';
 import { getBangGongjeInfo, getYieldTierMeta } from '../../utils/investmentMetrics';
@@ -1454,7 +1454,14 @@ export default function DetailScreen() {
                         >
                           {h.price_str}
                         </Text>
-                        <Text style={styles.timelineDate}>{h.date}</Text>
+                        <Text style={styles.timelineDate}>
+                          {(() => {
+                            const formatted = formatShortDateLabel(h.date);
+                            return h.is_current && formatted && formatted !== '기일 미정'
+                              ? `${formatted} · 현재 진행`
+                              : formatted;
+                          })()}
+                        </Text>
                       </View>
                       <View style={styles.timelineRight}>
                         <Text style={styles.timelineRatio}>{h.ratio_pct}%</Text>
@@ -1859,7 +1866,9 @@ export default function DetailScreen() {
               </Text>
               <Text style={styles.metaRow}>
                 <Text style={styles.metaKey}>{isOnbid ? '입찰 마감: ' : '입찰 기일: '}</Text>
-                <Text style={styles.metaVal}>{onbid?.bid_end_date || item.auction_date || '일정 확인 필요'}</Text>
+                <Text style={styles.metaVal}>
+                  {formatShortDateLabel(onbid?.bid_end_date || item.auction_date, { includeTime: true }) || '일정 확인 필요'}
+                </Text>
               </Text>
             </View>
             )}

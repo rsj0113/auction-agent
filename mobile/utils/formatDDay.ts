@@ -157,6 +157,23 @@ export function formatDDayLabel(dDay?: string | null): string {
 }
 
 /**
+ * 단일 날짜 문자열('YYYYMMDD', 'YYYY-MM-DD', 'YYYY-MM-DD HH:MM' 등)을
+ * '11/30(월)' 형태로 포맷한다. 날짜가 아닌 문자열('1차 유찰', '기일 미정' 등)은 원문 그대로 반환.
+ * (데이터에 시각이 없으면 임의로 생성하지 않음)
+ */
+export function formatShortDateLabel(
+  raw?: string | null,
+  options?: { includeTime?: boolean }
+): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const parsed = parseDateParts(trimmed);
+  if (!parsed) return trimmed;
+  const timeSuffix = options?.includeTime && parsed.timeStr ? ` ${parsed.timeStr}` : '';
+  return `${parsed.month}/${parsed.day}(${parsed.weekday})${timeSuffix}`;
+}
+
+/**
  * 매물 입찰/매각 기일을 한눈에 읽히는 날짜+요일+D-day 칩 포맷으로 생성한다.
  * - 경매:      📅 매각 11/30(월) · D-1
  * - 공매 매각: 📅 입찰마감 11/30(월) · D-1 (실제 시각 필드가 있으면 함께 표기)
