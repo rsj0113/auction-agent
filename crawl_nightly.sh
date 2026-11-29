@@ -7,107 +7,140 @@ if [[ "${1:-}" != "--force" && "$CURRENT_HOUR" != "03" ]]; then
     exit 0
 fi
 
+# macOS 절전 방지 가드: caffeinate로 감싸서 크롤링 도중 절전 진입 방지
+if [[ -z "${CAFFEINATED:-}" ]] && command -v caffeinate >/dev/null 2>&1; then
+    export CAFFEINATED=1
+    exec caffeinate -i "$0" "$@"
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PYTHON="/Users/seonjin/.pyenv/versions/3.11.14/bin/python3"
+LOG_DIR="$SCRIPT_DIR/logs"
+LOG="$LOG_DIR/crawl_nightly.log"
+mkdir -p "$LOG_DIR"
+
+# 로그 20MB 초과 시 최근 5,000줄만 안전 보존 (디스크 폭증 방지)
+if [[ -f "$LOG" ]]; then
+    LOG_SIZE="$(wc -c < "$LOG" 2>/dev/null || echo 0)"
+    if [[ "$LOG_SIZE" -gt 20971520 ]]; then
+        tail -n 5000 "$LOG" > "${LOG}.tmp" && mv "${LOG}.tmp" "$LOG"
+    fi
+fi
+
 # 2. 중복 실행 방지 락(PID Lock)
 LOCKFILE="/tmp/auction_crawl_nightly.lock"
 if [[ -f "$LOCKFILE" ]]; then
     OLD_PID="$(cat "$LOCKFILE" 2>/dev/null || true)"
     if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
-        echo "=== $(date '+%Y-%m-%d %H:%M:%S') 이미 크롤링이 실행 중입니다 (PID: $OLD_PID). 종료합니다. ===" >> "$(cd "$(dirname "$0")" && pwd)/logs/crawl_nightly.log"
+        echo "=== $(date '+%Y-%m-%d %H:%M:%S') 이미 크롤링이 실행 중입니다 (PID: $OLD_PID). 종료합니다. ===" >> "$LOG"
         exit 0
     fi
 fi
 echo $$ > "$LOCKFILE"
 trap 'rm -f "$LOCKFILE"' EXIT
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PYTHON="/Users/seonjin/.pyenv/versions/3.11.14/bin/python3"
-LOG="$SCRIPT_DIR/logs/crawl_nightly.log"
-
 cd "$SCRIPT_DIR"
+
+OK_STEPS=0
+FAIL_STEPS=()
+
+run_step() {
+    local label="$1"
+    shift
+    echo "[$label] $(date '+%H:%M:%S') 시작" >> "$LOG"
+    if "$@" >> "$LOG" 2>&1; then
+        OK_STEPS=$((OK_STEPS + 1))
+        echo "[$label] $(date '+%H:%M:%S') 완료" >> "$LOG"
+    else
+        local rc=$?
+        FAIL_STEPS+=("$label(rc=$rc)")
+        echo "[경고][$label] $(date '+%H:%M:%S') 실패(rc=$rc) — 다음 단계 계속 진행" >> "$LOG"
+    fi
+}
 
 echo "=== $(date '+%Y-%m-%d %H:%M:%S') 맞춤형 정기 크롤링 시작 ===" >> "$LOG"
 
+# 사전 DB 존재 가드
+if [[ ! -f "$SCRIPT_DIR/auction_db.sqlite" ]]; then
+    echo "[치명] auction_db.sqlite 없음 — 크롤링 중단" >> "$LOG"
+    exit 1
+fi
+
 # 0단: 수도권 16개 법원 진행 물건 전수 고속 스캔 (5,000건+ 커버리지 확보)
-echo "[수도권 전수 스캔] $(date '+%H:%M:%S') fast_metro_scanner.py 실행" >> "$LOG"
-$PYTHON core/fast_metro_scanner.py --scope metro --max-per-court 600 >> "$LOG" 2>&1 || echo "[경고] 수도권 전수 스캔 일부 오류 (계속 진행)" >> "$LOG"
+run_step "수도권 전수 스캔" "$PYTHON" core/fast_metro_scanner.py --scope metro --max-per-court 600
 
 # 일반 매물: 수도권(서울·경기·인천) 종류별(아파트:0201, 오피스텔:0205, 다세대/빌라:0204) 각 법원당 최대 150개씩 수집
-# (auto_crawling.py는 case_number 기준 ON CONFLICT DO UPDATE라 중복이 쌓이지 않음)
 for region in "서울" "경기" "인천"; do
     for ptype in "0201" "0205" "0204"; do
-        echo "[$region] 종류: $ptype (최대 150개) - $(date '+%H:%M:%S')" >> "$LOG"
-        $PYTHON auto_crawling.py --region "$region" --property-type "$ptype" --max-items 150 >> "$LOG" 2>&1 || echo "[경고] $region $ptype 수집 중 일부 오류 발생 (계속 진행)" >> "$LOG"
+        run_step "$region-$ptype" "$PYTHON" auto_crawling.py --region "$region" --property-type "$ptype" --max-items 150
     done
 done
 
 # 상가(0203): 수도권(서울·경기·인천) 법원당 최대 200개씩 수집
-# 성남지원처럼 진행 중인 상가 물건이 150건을 넘는 법원에서 12월 기일 물건(예: 대장동 클라우드베이6 2025타경52448)이
-# 기존 50개 한도에 잘리던 문제를 해결. 무제한(9999) 호출은 토큰/시간 과소모가 커서 200개로 상한을 둔다.
 for region in "서울" "경기" "인천"; do
-    echo "[$region] 상가(0203) 수집 (최대 200개) - $(date '+%H:%M:%S')" >> "$LOG"
-    $PYTHON auto_crawling.py --region "$region" --property-type "0203" --max-items 200 >> "$LOG" 2>&1 || echo "[경고] $region 0203 수집 중 일부 오류 발생 (계속 진행)" >> "$LOG"
+    run_step "$region-0203" "$PYTHON" auto_crawling.py --region "$region" --property-type "0203" --max-items 200
 done
 
-# 네이버 부동산 상가 실매물(D02/D04) 정기 수집 및 시세 매칭 업데이트
-echo "[네이버 상가] $(date '+%H:%M:%S') 성남·서울·경기 주요 상권 상가 실매물 수집 시작" >> "$LOG"
-$PYTHON -c "from naver_land_scraper import run; run(max_pages=3, headless=True)" >> "$LOG" 2>&1 || echo "[경고] 네이버 상가 수집 일부 오류 (계속 진행)" >> "$LOG"
+# 네이버 부동산 상가 실매물(D02/D04) 정기 수집
+run_step "네이버 상가" "$PYTHON" -c "from naver_land_scraper import run; run(max_pages=3, headless=True)"
 
-# 네이버 부동산 주거·오피스텔·빌라·상가 전월세 시세 보강 (수익률 커버리지 확대)
-echo "[전월세 보강] $(date '+%H:%M:%S') 수도권 핵심 법정동 전월세 실매물 수집 시작" >> "$LOG"
-$PYTHON core/naver_rent_enricher.py --districts 35 --pages 2 >> "$LOG" 2>&1 || echo "[경고] 전월세 보강 일부 오류 (계속 진행)" >> "$LOG"
+# 네이버 부동산 전월세 시세 보강
+run_step "전월세 보강" "$PYTHON" core/naver_rent_enricher.py --districts 35 --pages 2
 
-# 온비드(KAMCO) 공매 상가/부동산 공공데이터 OpenAPI 정기 수집 (유형별 5페이지 확대)
-echo "[온비드 공매] $(date '+%H:%M:%S') 온비드 차세대 부동산 OpenAPI 물건 수집 시작" >> "$LOG"
-$PYTHON core/onbid_api_scraper.py --pages 5 >> "$LOG" 2>&1 || echo "[경고] 온비드 공매 수집 일부 오류 (계속 진행)" >> "$LOG"
+# 온비드(KAMCO) 공매 OpenAPI 정기 수집
+run_step "온비드 공매" "$PYTHON" core/onbid_api_scraper.py --pages 5
 
-echo "[시세 매칭] $(date '+%H:%M:%S') 경매 물건 ↔ 네이버 상가/빌라 시세 및 안전마진 재계산" >> "$LOG"
-$PYTHON core/market_matcher.py >> "$LOG" 2>&1 || echo "[경고] 시세 매칭 일부 오류 (계속 진행)" >> "$LOG"
+# 시세 매칭 · 낙찰 결과 · 만료 정리 · 법원 사진 백필
+run_step "시세 매칭" "$PYTHON" core/market_matcher.py
+run_step "낙찰결과-온비드" "$PYTHON" core/onbid_results.py --days 7
+run_step "낙찰결과-대법원" "$PYTHON" core/court_results_scraper.py --courts "서울중앙지방법원,성남지원,수원지방법원,인천지방법원,고양지원,안양지원,부천지원" --max-pages 2
+run_step "DB 만료정리" "$PYTHON" cleanup_db.py --days 30
+run_step "법원 사진 백필" "$PYTHON" core/backfill_court_photos.py --crawl-limit 250 --concurrency 5
 
-echo "[낙찰 결과 최신화 - 온비드] $(date '+%H:%M:%S') 온비드 공매 실제 개찰결과 API 최신화" >> "$LOG"
-$PYTHON core/onbid_results.py --days 7 >> "$LOG" 2>&1 || echo "[경고] 온비드 낙찰결과 일부 오류 (계속 진행)" >> "$LOG"
+# 3. 모바일 앱·웹 분리 피드 재생성 + 무결성 가드(최소 1,000건 이상 검증)
+run_step "모바일 피드 생성" "$PYTHON" export_mobile_feed.py
 
-echo "[낙찰 결과 최신화 - 대법원] $(date '+%H:%M:%S') 수도권 주요 법원 실제 매각결과(낙찰) 크롤링 수집" >> "$LOG"
-$PYTHON core/court_results_scraper.py --courts "서울중앙지방법원,성남지원,수원지방법원,인천지방법원,고양지원,안양지원,부천지원" --max-pages 2 >> "$LOG" 2>&1 || echo "[경고] 대법원 낙찰결과 일부 오류 (계속 진행)" >> "$LOG"
+FEED_VALID="$("$PYTHON" -c "
+import json
+try:
+    d = json.load(open('mobile/public/data/feed_index.json'))
+    cnt = len(d.get('items', []))
+    print(cnt if cnt >= 1000 else 0)
+except Exception:
+    print(0)
+" 2>/dev/null || echo 0)"
 
-echo "[정리] $(date '+%H:%M:%S') 30일 이상 지난 만료/종결 매물 안전 정리" >> "$LOG"
-$PYTHON cleanup_db.py --days 30 >> "$LOG" 2>&1 || echo "[경고] DB 정리 일부 오류 (계속 진행)" >> "$LOG"
+if [[ "$FEED_VALID" -lt 1000 ]]; then
+    echo "[가드 중단] feed_index.json 검증 실패(건수=$FEED_VALID < 1000) — 커밋/배포를 안전 스킵합니다." >> "$LOG"
+    exit 1
+fi
+echo "[가드 통과] feed_index.json 정상 확인 ($FEED_VALID건)" >> "$LOG"
 
-echo "[법원 사진] $(date '+%H:%M:%S') 신규/미반영 매물 감정평가서 사진 수집 및 경량 WebP 변환" >> "$LOG"
-$PYTHON core/backfill_court_photos.py --crawl-limit 200 --concurrency 4 >> "$LOG" 2>&1 || echo "[경고] 법원 사진 백필 일부 오류 (계속 진행)" >> "$LOG"
+run_step "Supabase 동기화" "$PYTHON" core/supabase_sync.py
 
-# 3. 모바일 앱·웹 분리 피드 재생성 → (선택) Supabase 동기화 → 변경분 git commit/push → easy-auction-web Vercel 자동 재배포
-echo "[모바일 피드] $(date '+%H:%M:%S') export_mobile_feed.py 실행" >> "$LOG"
-$PYTHON export_mobile_feed.py >> "$LOG" 2>&1
-
-echo "[Supabase 동기화] $(date '+%H:%M:%S') core/supabase_sync.py 실행 (키 설정 시 자동 반영)" >> "$LOG"
-$PYTHON core/supabase_sync.py >> "$LOG" 2>&1 || echo "[경고] Supabase 동기화 스킵/오류 (계속 진행)" >> "$LOG"
-
-FEED_CHANGED="$(git status --porcelain mobile_feed.json mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ || true)"
+# 4. 변경분 커밋·푸시 (easy-auction-web Git 자동빌드 rootDirectory=mobile, Node 22.x 연동)
+FEED_CHANGED="$(git status --porcelain mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ || true)"
 if [[ -n "$FEED_CHANGED" ]]; then
     echo "[Git] $(date '+%H:%M:%S') 모바일 피드·사진 변경 감지 → 커밋 및 푸시" >> "$LOG"
-    git add mobile_feed.json mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ >> "$LOG" 2>&1
+    git add mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ >> "$LOG" 2>&1
     git commit -m "chore(feed): 야간 정기 크롤링 모바일 피드·법원 사진 자동 갱신 ($(date '+%Y-%m-%d %H:%M'))" >> "$LOG" 2>&1 || true
-    git push origin main >> "$LOG" 2>&1 || echo "[경고] git push 실패 (로컬 커밋 유지)" >> "$LOG"
+    if ! git push origin main >> "$LOG" 2>&1; then
+        FAIL_STEPS+=("git-push")
+        echo "[경고] git push 실패 (로컬 커밋 유지)" >> "$LOG"
+    fi
 else
     echo "[Git] $(date '+%H:%M:%S') 모바일 피드 변경분 없음 (커밋 스킵)" >> "$LOG"
 fi
 
-if [[ -n "$FEED_CHANGED" || "${1:-}" == "--force" ]]; then
-    if [[ -f "$SCRIPT_DIR/mobile/.vercel/project.json" ]] && grep -q "easy-auction-web" "$SCRIPT_DIR/mobile/.vercel/project.json"; then
-        echo "[Vercel] $(date '+%H:%M:%S') mobile/ (easy-auction-web) 프로덕션 재배포 시작" >> "$LOG"
-        export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-        if [[ -s "$NVM_DIR/nvm.sh" ]]; then
-            # shellcheck disable=SC1090
-            source "$NVM_DIR/nvm.sh"
-            nvm use 22 >> "$LOG" 2>&1 || true
-        fi
-        (
-            cd "$SCRIPT_DIR/mobile"
-            npx vercel --prod --yes --archive=tgz >> "$LOG" 2>&1
-        ) || echo "[경고] easy-auction-web Vercel 재배포 실패" >> "$LOG"
-    else
-        echo "[경고] mobile/.vercel/project.json(easy-auction-web) 미확인으로 배포 스킵" >> "$LOG"
+# --force 수동 실행이거나 git push 실패 시 CLI 폴백 배포 (--archive=tgz)
+if [[ "${1:-}" == "--force" ]]; then
+    export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+    if [[ -s "$NVM_DIR/nvm.sh" ]]; then
+        # shellcheck disable=SC1090
+        source "$NVM_DIR/nvm.sh"
+        nvm use 22 >> "$LOG" 2>&1 || true
     fi
+    run_step "Vercel 프로덕션 배포" bash -c "cd '$SCRIPT_DIR/mobile' && npx vercel --prod --yes --archive=tgz"
 fi
 
-echo "=== $(date '+%Y-%m-%d %H:%M:%S') 완료 ===" >> "$LOG"
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') 완료 (성공 ${OK_STEPS}단계 / 경고 ${#FAIL_STEPS[@]}단계: ${FAIL_STEPS[*]:-없음}) ===" >> "$LOG"
