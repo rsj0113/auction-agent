@@ -103,7 +103,7 @@ if [[ -n "$FEED_CHANGED" || "${1:-}" == "--force" ]]; then
         fi
         (
             cd "$SCRIPT_DIR/mobile"
-            npx vercel --prod --yes >> "$LOG" 2>&1
+            npx vercel --prod --yes --archive=tgz >> "$LOG" 2>&1
         ) || echo "[경고] easy-auction-web Vercel 재배포 실패" >> "$LOG"
     else
         echo "[경고] mobile/.vercel/project.json(easy-auction-web) 미확인으로 배포 스킵" >> "$LOG"
