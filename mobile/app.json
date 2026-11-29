@@ -19,9 +19,13 @@
       }
     },
     "web": {
+      "name": "이지경매",
+      "shortName": "이지경매",
       "bundler": "metro",
       "output": "static",
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "themeColor": "#FAF8F5",
+      "backgroundColor": "#FAF8F5"
     },
     "plugins": [
       "expo-router"

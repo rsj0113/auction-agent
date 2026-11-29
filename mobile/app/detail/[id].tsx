@@ -1750,9 +1750,19 @@ export default function DetailScreen() {
         </View>
       </ScrollView>
 
-      {/* 하단 고정 찜 액션 바 */}
+      {/* 하단 고정 홈 · 찜 액션 바 */}
       <View style={styles.bottomBar}>
         <View style={styles.bottomBarInner}>
+          <TouchableOpacity
+            style={styles.homeActionBtn}
+            onPress={() => router.push('/')}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="홈으로 이동"
+          >
+            <Text style={styles.homeActionIcon}>🏠</Text>
+            <Text style={styles.homeActionText}>홈으로</Text>
+          </TouchableOpacity>
           <TouchableOpacity
             style={[styles.favActionBtn, fav && styles.favActionBtnActive]}
             onPress={() => toggleFavorite(item)}
@@ -3013,8 +3023,33 @@ const styles = StyleSheet.create({
   bottomBarInner: {
     width: '100%',
     maxWidth: 640,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  homeActionBtn: {
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderRadius: 16,
+    gap: 6,
+    minWidth: 106,
+  },
+  homeActionIcon: {
+    fontSize: 16,
+  },
+  homeActionText: {
+    color: '#1e293b',
+    fontSize: 14.5,
+    fontWeight: '800',
   },
   favActionBtn: {
+    flex: 1,
     backgroundColor: '#2563eb',
     flexDirection: 'row',
     alignItems: 'center',

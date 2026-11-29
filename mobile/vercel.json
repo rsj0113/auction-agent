@@ -8,11 +8,17 @@
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=300, stale-while-revalidate=3600" }
       ]
+    },
+    {
+      "source": "/photos/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=604800, immutable" }
+      ]
     }
   ],
   "rewrites": [
     {
-      "source": "/((?!data/|_expo/|assets/).*)",
+      "source": "/((?!data/|photos/|_expo/|assets/|apple-touch-icon|favicon|manifest\\.json|icon-).*)",
       "destination": "/index.html"
     }
   ]
