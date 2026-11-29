@@ -1444,6 +1444,7 @@ export default function DetailScreen() {
                 <View style={styles.timelineList}>
                   {bidHistory.map((h, idx) => {
                     const isCancelled = h.event_type === 'CANCELLED' || h.status.includes('취소') || h.status.includes('불허가');
+                    const isChanged = h.event_type === 'CHANGED' || h.status.includes('변경');
                     const formattedNote = h.note
                       ? h.note.replace(/(\d{8})/, (m) => formatShortDateLabel(m) || m)
                       : '';
@@ -1454,6 +1455,7 @@ export default function DetailScreen() {
                           styles.timelineRow,
                           h.is_current && styles.timelineRowCurrent,
                           isCancelled && styles.timelineRowCancelled,
+                          isChanged && styles.timelineRowChanged,
                         ]}
                       >
                         <View
@@ -1461,12 +1463,13 @@ export default function DetailScreen() {
                             styles.timelineRoundBadge,
                             h.is_current && styles.timelineRoundBadgeCurrent,
                             isCancelled && styles.timelineRoundBadgeCancelled,
+                            isChanged && styles.timelineRoundBadgeChanged,
                           ]}
                         >
                           <Text
                             style={[
                               styles.timelineRoundText,
-                              (h.is_current || isCancelled) && styles.timelineRoundTextCurrent,
+                              (h.is_current || isCancelled || isChanged) && styles.timelineRoundTextCurrent,
                             ]}
                           >
                             {h.round}차
@@ -2882,6 +2885,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff1f2',
     borderColor: '#fda4af',
   },
+  timelineRowChanged: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fcd34d',
+  },
   timelineRoundBadge: {
     width: 38,
     height: 38,
@@ -2895,6 +2902,9 @@ const styles = StyleSheet.create({
   },
   timelineRoundBadgeCancelled: {
     backgroundColor: '#e11d48',
+  },
+  timelineRoundBadgeChanged: {
+    backgroundColor: '#d97706',
   },
   timelineRoundText: {
     fontSize: 12.5,

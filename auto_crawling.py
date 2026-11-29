@@ -586,6 +586,72 @@ def parse_court_bid_history(dxdy_lst: list) -> list:
     return events
 
 
+def parse_court_dxdy_dts_lst(dlt_dxdy_dts_lst: list, fallback_events: list | None = None) -> list:
+    """
+    대법원 사건상세조회 기일내역(/pgj/pgj15A/selectCsDtlDxdyDts.on -> dlt_dxdyDtsLst)을 파싱한다.
+    gdsDspslDxdyLst에서 누락되는 '변경(기일변경·연기)' 행을 회차에 그대로 포함하며,
+    fallback_events에 'CANCELLED'(매각허가취소) 이력이 있으면 해당 날짜 행에 병합 보존한다.
+    """
+    if not dlt_dxdy_dts_lst or not isinstance(dlt_dxdy_dts_lst, list):
+        return fallback_events or []
+
+    cancel_by_ymd = {}
+    for fe in (fallback_events or []):
+        if isinstance(fe, dict) and fe.get("event_type") == "CANCELLED":
+            ymd_k = re.sub(r"[^0-9]", "", str(fe.get("date") or ""))[:8]
+            if ymd_k:
+                cancel_by_ymd[ymd_k] = fe
+
+    bidding_rows = [
+        d for d in dlt_dxdy_dts_lst
+        if isinstance(d, dict) and "매각기일" in str(d.get("auctnDxdyKndNm") or "")
+    ]
+    if not bidding_rows:
+        return fallback_events or []
+
+    events = []
+    for idx, d in enumerate(bidding_rows, 1):
+        time_raw = str(d.get("dxdyTime") or "")
+        ymd = re.sub(r"[^0-9]", "", time_raw)[:8]
+        prc_raw = re.sub(r"[^0-9]", "", str(d.get("tsLwsDspslPrc") or ""))
+        prc = int(prc_raw) if prc_raw else 0
+        rslt = str(d.get("dxdyRslt") or "").strip()
+
+        if ymd in cancel_by_ymd:
+            fe = cancel_by_ymd[ymd]
+            events.append({
+                "round": idx,
+                "date": ymd,
+                "min_price": prc or int(fe.get("min_price") or 0),
+                "status": fe.get("status") or "매각 → 허가취소",
+                "event_type": "CANCELLED",
+                "note": fe.get("note") or "",
+            })
+            continue
+
+        if "유찰" in rslt:
+            status, ev_type = "유찰", "FAILED"
+        elif "변경" in rslt or "연기" in rslt:
+            status, ev_type = "기일변경", "CHANGED"
+        elif "매각" in rslt or "낙찰" in rslt:
+            status, ev_type = "매각(낙찰)", "SOLD"
+        elif not rslt:
+            status, ev_type = "현재 진행", "CURRENT"
+        else:
+            status, ev_type = rslt, "OTHER"
+
+        events.append({
+            "round": idx,
+            "date": ymd,
+            "min_price": prc,
+            "status": status,
+            "event_type": ev_type,
+            "note": "",
+        })
+
+    return events
+
+
 # --- Module 2: Real Data Auction Crawler (Playwright with Advanced Navigation Flow) ---
 class AuctionCrawler:
     def __init__(self, headless: bool = True):

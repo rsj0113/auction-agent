@@ -470,7 +470,7 @@ def extract_all_tenants(
                 rest = rest[:room_m.start()].strip()
 
             mi_m = re.search(r"전입\s*([^,]+)", rest)
-            dp_m = re.search(r"보증금\s*([^,]+)", rest)
+            dp_m = re.search(r"보증금\s*(.+?)(?=,\s*(?:확정|배당요구|월세)|$)", rest)
             fx_m = re.search(r"확정\s*([^,]+)", rest)
             py_m = re.search(r"배당요구\s*([^,(]+)", rest)
             t_mi = mi_m.group(1).strip() if mi_m else "미상"
@@ -493,27 +493,34 @@ def extract_all_tenants(
         raw_entries.append({
             "name": "주택도시보증공사 (승계 임차권)",
             "room": "",
-            "move_in_date": "임차권등기 말소 조건",
+            "move_in_date": "대항력 포기 조건",
             "deposit": 0,
             "deposit_str": "대항력 포기 조건 (배당잔액 청구포기)",
             "monthly_rent": "",
             "fixed_date": "매각물건명세서 참조",
             "is_payout_requested": True,
-            "seniority": "JUNIOR",
+            "seniority": "SENIOR" if malso_right else "UNKNOWN",
         })
 
     # 선순위 인수 보증금 합계 및 보증금 미상 선순위 임차인 카운트
+    # 단, HUG(주택도시보증공사) 대항력 포기 특별매각조건이 명시된 경우 실질 인수금은 0원
+    has_hug_waiver = bool(
+        remarks
+        and ("주택도시보증공사" in remarks or "임차보증금반환채권승계인" in remarks)
+        and ("대항력 포기" in remarks or "대항력포기" in remarks or "반환청구권을 포기" in remarks)
+    )
     senior_assumed_deposit = 0
     senior_unknown_count = 0
-    for t in raw_entries:
-        if t["seniority"] == "SENIOR":
-            if not t["is_payout_requested"]:
-                if t["deposit"] > 0:
-                    senior_assumed_deposit += t["deposit"]
-                else:
+    if not has_hug_waiver:
+        for t in raw_entries:
+            if t["seniority"] == "SENIOR":
+                if not t["is_payout_requested"]:
+                    if t["deposit"] > 0:
+                        senior_assumed_deposit += t["deposit"]
+                    else:
+                        senior_unknown_count += 1
+                elif t["deposit"] == 0:
                     senior_unknown_count += 1
-            elif t["deposit"] == 0:
-                senior_unknown_count += 1
 
     return raw_entries, senior_assumed_deposit, senior_unknown_count
 
@@ -548,10 +555,26 @@ def determine_difficulty(
         return "RED", "ADVANCED", f"{kw_label} 등 복잡 권리 · 고수용 하이리턴", senior_assumed_dep
 
     # extract_all_tenants 결과의 seniority(SENIOR / JUNIOR / UNKNOWN) 기준 판정
+    has_hug_waiver = bool(
+        remarks
+        and ("주택도시보증공사" in remarks or "임차보증금반환채권승계인" in remarks)
+        and ("대항력 포기" in remarks or "대항력포기" in remarks or "반환청구권을 포기" in remarks)
+    )
     if tenants:
         seniors = [t for t in tenants if t.get("seniority") == "SENIOR"]
         unknowns = [t for t in tenants if t.get("seniority") == "UNKNOWN"]
         juniors = [t for t in tenants if t.get("seniority") == "JUNIOR"]
+
+        if has_hug_waiver:
+            max_dep = max((int(t.get("deposit") or 0) for t in tenants), default=0)
+            dep_part = f" {format_krw_short(max_dep)}" if max_dep > 0 else ""
+            role_part = "선순위 임차인" if seniors else "승계 임차인"
+            return (
+                "YELLOW",
+                "INTERMEDIATE",
+                f"{role_part}{dep_part} · HUG 대항력 포기 특별매각조건 → 인수 0원",
+                0,
+            )
 
         if seniors:
             if senior_assumed_dep > 0:

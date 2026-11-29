@@ -17,7 +17,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from playwright.async_api import async_playwright
-from auto_crawling import parse_court_bid_history
+from auto_crawling import parse_court_bid_history, parse_court_dxdy_dts_lst
 from core.backfill_court_photos import (
     COURT_NAME_TO_CODE,
     resolve_court_code,
