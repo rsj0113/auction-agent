@@ -22,7 +22,7 @@ import { FeedItem } from '../../types/feed';
 import { useFavorites } from '../../context/FavoritesContext';
 import { useFeed } from '../../context/FeedContext';
 import WebAuctionMap from '../../components/WebAuctionMap';
-import { formatDDayLabel } from '../../utils/formatDDay';
+import { formatDDayLabel, formatSaleDateChip } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, getSourceType, isOnbidLease } from '../../utils/sourceBadge';
 import { buildCuratedTopItems } from '../../utils/curation';
 import {
@@ -655,6 +655,7 @@ export default function FeedScreen() {
     const estEquity = estimateQuickEquity(item);
     const yieldMeta = getYieldTierMeta(item);
     const isHighYield = !lease && yieldMeta.tier === 'HIGH';
+    const saleDateChip = formatSaleDateChip(item, { includeTime: false });
 
     return (
       <TouchableOpacity
@@ -694,17 +695,38 @@ export default function FeedScreen() {
           </Text>
 
           {lease ? (
-            <View style={styles.priceRow}>
-              <View style={styles.priceLeft}>
-                <Text style={styles.priceLabel}>예정 사용료(연/기간)</Text>
-                <Text style={styles.priceValue}>{item.onbid_info?.annual_fee_str || item.min_bid_str}</Text>
-              </View>
-              {leaseMonthly ? (
-                <View style={styles.leaseMonthlyBadge}>
-                  <Text style={styles.leaseMonthlyText}>월 환산 약 {leaseMonthly}</Text>
+            <>
+              <View style={styles.priceRow}>
+                <View style={styles.priceLeft}>
+                  <Text style={styles.priceLabel}>예정 사용료(연/기간)</Text>
+                  <Text style={styles.priceValue}>{item.onbid_info?.annual_fee_str || item.min_bid_str}</Text>
                 </View>
-              ) : undefined}
-            </View>
+                {leaseMonthly ? (
+                  <View style={styles.leaseMonthlyBadge}>
+                    <Text style={styles.leaseMonthlyText}>월 환산 약 {leaseMonthly}</Text>
+                  </View>
+                ) : undefined}
+              </View>
+              <View style={styles.saleDateChipRow}>
+                <View
+                  style={[
+                    styles.saleDateChip,
+                    saleDateChip.tone === 'urgent' && styles.saleDateChipUrgent,
+                    saleDateChip.tone === 'muted' && styles.saleDateChipMuted,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.saleDateChipText,
+                      saleDateChip.tone === 'urgent' && styles.saleDateChipTextUrgent,
+                      saleDateChip.tone === 'muted' && styles.saleDateChipTextMuted,
+                    ]}
+                  >
+                    {saleDateChip.label}
+                  </Text>
+                </View>
+              </View>
+            </>
           ) : (
             <>
               <View style={styles.priceRow}>
@@ -717,6 +739,27 @@ export default function FeedScreen() {
                     <Text style={styles.discountText}>-{item.discount_pct}%</Text>
                   </View>
                 )}
+              </View>
+
+              {/* 입찰/매각 기일 선명한 날짜+요일+D-day 칩 */}
+              <View style={styles.saleDateChipRow}>
+                <View
+                  style={[
+                    styles.saleDateChip,
+                    saleDateChip.tone === 'urgent' && styles.saleDateChipUrgent,
+                    saleDateChip.tone === 'muted' && styles.saleDateChipMuted,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.saleDateChipText,
+                      saleDateChip.tone === 'urgent' && styles.saleDateChipTextUrgent,
+                      saleDateChip.tone === 'muted' && styles.saleDateChipTextMuted,
+                    ]}
+                  >
+                    {saleDateChip.label}
+                  </Text>
+                </View>
               </View>
 
               {/* 7단계: 수익률 정체성 구분 배지(고수익/중수익/저수익/일반·시세차익) & 예상 실투자금 배지 */}
@@ -830,6 +873,7 @@ export default function FeedScreen() {
     const shortSgg = (item.short_location || '').split(' ').slice(0, 2).join(' ');
     const estEquity = estimateQuickEquity(item);
     const yieldMeta = getYieldTierMeta(item);
+    const saleDateChip = formatSaleDateChip(item, { includeTime: false });
 
     const pastelTags: { label: string; tone: 'sage' | 'sand' | 'rose' }[] = [
       {
@@ -839,7 +883,6 @@ export default function FeedScreen() {
       ...(estEquity !== null
         ? [{ label: `💸 실투자 약 ${formatShortEquity(estEquity)}`, tone: 'sage' as const }]
         : []),
-      { label: formatDDayLabel(item.d_day), tone: 'sand' },
     ];
 
     return (
@@ -920,6 +963,27 @@ export default function FeedScreen() {
                   {item.gap_amount > 0 && (
                     <Text style={styles.lookbookGapMuted}>· {gapShort} 저렴</Text>
                   )}
+                </View>
+
+                {/* 입찰/매각 기일 강조 칩 (날짜·요일·D-day) */}
+                <View style={styles.lookbookSaleDateRow}>
+                  <View
+                    style={[
+                      styles.saleDateChip,
+                      saleDateChip.tone === 'urgent' && styles.saleDateChipUrgent,
+                      saleDateChip.tone === 'muted' && styles.saleDateChipMuted,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.saleDateChipText,
+                        saleDateChip.tone === 'urgent' && styles.saleDateChipTextUrgent,
+                        saleDateChip.tone === 'muted' && styles.saleDateChipTextMuted,
+                      ]}
+                    >
+                      {saleDateChip.label}
+                    </Text>
+                  </View>
                 </View>
               </View>
 
@@ -1067,12 +1131,37 @@ export default function FeedScreen() {
                   {renderSourceBadge(selectedMapItem)}
                   {!isOnbidLease(selectedMapItem) && renderBadge(selectedMapItem.safety_grade, true)}
                   <Text style={styles.mapCardDDay} numberOfLines={1}>
-                    {selectedMapItem.usage} · {formatDDayLabel(selectedMapItem.d_day)}
+                    {selectedMapItem.usage}
                   </Text>
                 </View>
                 <Text style={styles.mapCardHeadline} numberOfLines={1}>
                   {selectedMapItem.headline}
                 </Text>
+                {(() => {
+                  const mapSaleChip = formatSaleDateChip(selectedMapItem, { includeTime: false });
+                  return (
+                    <View style={styles.mapSaleDateRow}>
+                      <View
+                        style={[
+                          styles.saleDateChipCompact,
+                          mapSaleChip.tone === 'urgent' && styles.saleDateChipUrgent,
+                          mapSaleChip.tone === 'muted' && styles.saleDateChipMuted,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.saleDateChipTextCompact,
+                            mapSaleChip.tone === 'urgent' && styles.saleDateChipTextUrgent,
+                            mapSaleChip.tone === 'muted' && styles.saleDateChipTextMuted,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {mapSaleChip.label}
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                })()}
                 <View style={styles.mapCardPriceRow}>
                   {isOnbidLease(selectedMapItem) ? (
                     <>
@@ -2488,6 +2577,67 @@ const styles = StyleSheet.create({
     gap: 6,
     marginTop: 6,
     marginBottom: 4,
+  },
+  saleDateChipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 6,
+    marginBottom: 2,
+  },
+  lookbookSaleDateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  mapSaleDateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 3,
+    marginBottom: 2,
+  },
+  saleDateChip: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    paddingHorizontal: 10,
+    paddingVertical: 4.5,
+    borderRadius: 9,
+    alignSelf: 'flex-start',
+  },
+  saleDateChipCompact: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 7,
+    alignSelf: 'flex-start',
+  },
+  saleDateChipUrgent: {
+    backgroundColor: '#FFF7ED',
+    borderColor: '#FB923C',
+  },
+  saleDateChipMuted: {
+    backgroundColor: '#F1F5F9',
+    borderColor: '#CBD5E1',
+  },
+  saleDateChipText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#1E3A8A',
+    letterSpacing: -0.2,
+  },
+  saleDateChipTextCompact: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#1E3A8A',
+    letterSpacing: -0.2,
+  },
+  saleDateChipTextUrgent: {
+    color: '#C2410C',
+  },
+  saleDateChipTextMuted: {
+    color: '#475569',
   },
   equityQuickPill: {
     backgroundColor: '#EFF6FF',

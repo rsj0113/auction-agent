@@ -23,7 +23,7 @@ import { FeedItem, TenantRecord } from '../../types/feed';
 import { useFavorites } from '../../context/FavoritesContext';
 import { useFeed } from '../../context/FeedContext';
 import { fetchItemDetail } from '../../utils/feedLoader';
-import { formatDDayLabel } from '../../utils/formatDDay';
+import { formatDDayLabel, formatSaleDateChip } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, isOnbidItem, isOnbidLease } from '../../utils/sourceBadge';
 import { isFreePreviewCase } from '../../utils/curation';
 import { getBangGongjeInfo, getYieldTierMeta } from '../../utils/investmentMetrics';
@@ -763,6 +763,36 @@ export default function DetailScreen() {
                 {item.location} · {item.usage}
                 {item.area_pyeong > 0 ? ` · ${item.area_pyeong}평` : ''}
               </Text>
+              {/* 입찰/매각 기일 상단 요약 줄 (초대 코드 잠금과 무관하게 항상 선명히 노출) */}
+              {(() => {
+                const detailSaleChip = formatSaleDateChip(item, { includeTime: true });
+                return (
+                  <View style={styles.detailSaleDateRow}>
+                    <View
+                      style={[
+                        styles.detailSaleDateChip,
+                        detailSaleChip.tone === 'urgent' && styles.detailSaleDateChipUrgent,
+                        detailSaleChip.tone === 'muted' && styles.detailSaleDateChipMuted,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.detailSaleDateText,
+                          detailSaleChip.tone === 'urgent' && styles.detailSaleDateTextUrgent,
+                          detailSaleChip.tone === 'muted' && styles.detailSaleDateTextMuted,
+                        ]}
+                      >
+                        {detailSaleChip.label}
+                      </Text>
+                    </View>
+                    {!!item.court_name && (
+                      <Text style={styles.detailCourtMetaText} numberOfLines={1}>
+                        {item.court_name}
+                      </Text>
+                    )}
+                  </View>
+                );
+              })()}
             </View>
 
             {isLease ? (
@@ -2098,6 +2128,46 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 11.5,
     fontWeight: '800',
+  },
+  detailSaleDateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+  },
+  detailSaleDateChip: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    paddingHorizontal: 11,
+    paddingVertical: 5.5,
+    borderRadius: 10,
+  },
+  detailSaleDateChipUrgent: {
+    backgroundColor: '#FFF7ED',
+    borderColor: '#FB923C',
+  },
+  detailSaleDateChipMuted: {
+    backgroundColor: '#F1F5F9',
+    borderColor: '#CBD5E1',
+  },
+  detailSaleDateText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#1E3A8A',
+    letterSpacing: -0.2,
+  },
+  detailSaleDateTextUrgent: {
+    color: '#C2410C',
+  },
+  detailSaleDateTextMuted: {
+    color: '#475569',
+  },
+  detailCourtMetaText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#475569',
   },
   badge: {
     paddingHorizontal: 12,
