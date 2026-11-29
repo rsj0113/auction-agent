@@ -193,6 +193,7 @@ export default function DetailScreen() {
   const [customYieldInput, setCustomYieldInput] = useState('7.5');
 
   const photoScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const thumbScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   const caseNumber = decodeURIComponent(id || '');
   const { items, isLoadingFull } = useFeed();
@@ -510,11 +511,18 @@ export default function DetailScreen() {
   const areaStats = item.area_winning_stats;
   const bidHistory = item.bid_history || [];
 
+  const syncThumbScroll = (idx: number) => {
+    const THUMB_STRIDE = 68; // width(60) + gap(8)
+    const targetX = Math.max(0, idx * THUMB_STRIDE - galleryWidth / 2 + 30);
+    thumbScrollRef.current?.scrollTo({ x: targetX, animated: true });
+  };
+
   const onPhotoScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const offsetX = e.nativeEvent.contentOffset.x;
     const nextIdx = Math.round(offsetX / galleryWidth);
     if (nextIdx !== activePhotoIdx && nextIdx >= 0 && nextIdx < photos.length) {
       setActivePhotoIdx(nextIdx);
+      syncThumbScroll(nextIdx);
     }
   };
 
@@ -522,6 +530,7 @@ export default function DetailScreen() {
     if (nextIdx < 0 || nextIdx >= photos.length) return;
     setActivePhotoIdx(nextIdx);
     photoScrollRef.current?.scrollTo({ x: nextIdx * galleryWidth, animated: true });
+    syncThumbScroll(nextIdx);
   };
 
   const renderDifficultyBadge = (grade: string) => {
@@ -598,9 +607,9 @@ export default function DetailScreen() {
             <View style={styles.photoSourceWrap}>
               <Text style={styles.photoSourceText}>
                 {item.photo_source_label ||
-                  (photos.some((p) => p.includes('/photos/') && !p.includes('_sv.jpg'))
+                  (photos.some((p) => p.includes('/photos/') && !p.includes('_sv.'))
                     ? `🏛️ 법원 감정평가서 ${photos.length}장`
-                    : photos.some((p) => p.includes('_sv.jpg'))
+                    : photos.some((p) => p.includes('_sv.'))
                     ? '🌐 거리뷰'
                     : '🖼️ 참고 이미지')}
               </Text>
@@ -636,6 +645,52 @@ export default function DetailScreen() {
               </>
             )}
           </View>
+
+          {/* 1-2. 다중 사진 가로 스크롤 썸네일 스트립 (2장 이상일 때 표시) */}
+          {photos.length > 1 && (
+            <View style={styles.thumbStripWrap}>
+              <ScrollView
+                ref={thumbScrollRef}
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.thumbStripContent}
+              >
+                {photos.map((pUrl, idx) => {
+                  const isActive = idx === activePhotoIdx;
+                  return (
+                    <TouchableOpacity
+                      key={`thumb-${idx}`}
+                      onPress={() => jumpPhoto(idx)}
+                      activeOpacity={0.85}
+                      accessibilityRole="button"
+                      accessibilityLabel={`사진 ${idx + 1}번 보기`}
+                      style={[
+                        styles.thumbItemBtn,
+                        isActive && styles.thumbItemBtnActive,
+                      ]}
+                    >
+                      <Image
+                        source={{ uri: pUrl }}
+                        style={[
+                          styles.thumbItemImg,
+                          !isActive && styles.thumbItemImgInactive,
+                        ]}
+                        resizeMode="cover"
+                      />
+                      <View
+                        style={[
+                          styles.thumbIndexBadge,
+                          isActive && styles.thumbIndexBadgeActive,
+                        ]}
+                      >
+                        <Text style={styles.thumbIndexText}>{idx + 1}</Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
 
           <View style={styles.contentWrap}>
             {/* 핵심 헤드라인 & 주소 & 수익률 정체성 배지 */}
@@ -1882,6 +1937,55 @@ const styles = StyleSheet.create({
   },
   galleryImage: {
     height: 270,
+  },
+  thumbStripWrap: {
+    backgroundColor: '#ffffff',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+    paddingVertical: 10,
+  },
+  thumbStripContent: {
+    paddingHorizontal: 14,
+    gap: 8,
+    alignItems: 'center',
+  },
+  thumbItemBtn: {
+    width: 60,
+    height: 48,
+    borderRadius: 10,
+    overflow: 'hidden',
+    borderWidth: 2,
+    borderColor: '#e2e8f0',
+    backgroundColor: '#0f172a',
+    position: 'relative',
+  },
+  thumbItemBtnActive: {
+    borderWidth: 2.5,
+    borderColor: '#EA580C',
+  },
+  thumbItemImg: {
+    width: '100%',
+    height: '100%',
+  },
+  thumbItemImgInactive: {
+    opacity: 0.72,
+  },
+  thumbIndexBadge: {
+    position: 'absolute',
+    right: 3,
+    bottom: 3,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 6,
+  },
+  thumbIndexBadgeActive: {
+    backgroundColor: '#EA580C',
+  },
+  thumbIndexText: {
+    color: '#ffffff',
+    fontSize: 10,
+    fontWeight: '800',
   },
   badgeWrap: {
     position: 'absolute',
