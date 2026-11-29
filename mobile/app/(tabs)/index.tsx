@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -17,7 +17,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { FeedItem } from '../../types/feed';
 import { useFavorites } from '../../context/FavoritesContext';
 import { useFeed } from '../../context/FeedContext';
@@ -25,6 +25,13 @@ import WebAuctionMap from '../../components/WebAuctionMap';
 import { formatDDayLabel } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, getSourceType, isOnbidLease } from '../../utils/sourceBadge';
 import { buildCuratedTopItems } from '../../utils/curation';
+import {
+  VIEW_MODE_STORAGE_KEY,
+  saveBrowseState,
+  loadBrowseState,
+  markAppNavigation,
+  consumeSkipOnboardingFlag,
+} from '../../utils/browseState';
 import {
   estimateQuickEquity,
   formatShortEquity,
@@ -86,7 +93,7 @@ function mapWeatherCodeToIcon(code: number): string {
   return '🌤️';
 }
 
-const VIEW_MODE_STORAGE_KEY = 'easy_auction_view_mode';
+// VIEW_MODE_STORAGE_KEY는 ../../utils/browseState에서 공용 관리
 
 const VIEW_MODE_OPTIONS: {
   mode: ViewMode;
@@ -140,22 +147,59 @@ export default function FeedScreen() {
   const [activeCardIndex, setActiveCardIndex] = useState(0);
   const [selectedMapItem, setSelectedMapItem] = useState<FeedItem | null>(null);
 
+  const listRef = useRef<FlatList<FeedItem>>(null);
   const cardListRef = useRef<FlatList<FeedItem>>(null);
   const mapRef = useRef<any>(null);
+  const listScrollOffsetRef = useRef(0);
+  const pendingRestoreScrollRef = useRef<number | null>(null);
+  const pendingRestoreCardIdxRef = useRef<number | null>(null);
+  const skipNextVisibleResetRef = useRef(false);
 
   const { items, isLoadingFull } = useFeed();
 
   // '오늘의 추천' 엄선 TOP 12 큐레이션
   const curatedItems = useMemo(() => buildCuratedTopItems(items, 12), [items]);
 
-  // AsyncStorage에서 저장된 보기 모드 확인 (없으면 첫 진입 온보딩 표시)
+  // AsyncStorage / sessionStorage에서 저장된 보기 모드·필터·스크롤 상태 복원
   useEffect(() => {
     (async () => {
       try {
+        const savedBrowse = loadBrowseState();
+        const skipOnboarding = consumeSkipOnboardingFlag();
+
+        if (savedBrowse) {
+          skipNextVisibleResetRef.current = true;
+          setViewMode(savedBrowse.viewMode);
+          setActiveSourceFilter(savedBrowse.activeSourceFilter);
+          setActiveFilter(savedBrowse.activeFilter);
+          setActiveUsageFilter(savedBrowse.activeUsageFilter);
+          setActiveYieldSegment(savedBrowse.activeYieldSegment);
+          setActiveYieldFilter(savedBrowse.activeYieldFilter);
+          setActiveEquityFilter(savedBrowse.activeEquityFilter);
+          setSortMode(savedBrowse.sortMode);
+          setSearchQuery(savedBrowse.searchQuery || '');
+          setVisibleCount(Math.max(LIST_PAGE_SIZE, savedBrowse.visibleCount || LIST_PAGE_SIZE));
+          setActiveCardIndex(savedBrowse.activeCardIndex || 0);
+          listScrollOffsetRef.current = savedBrowse.listScrollOffset || 0;
+          if (savedBrowse.viewMode === 'list' && savedBrowse.listScrollOffset > 0) {
+            pendingRestoreScrollRef.current = savedBrowse.listScrollOffset;
+          }
+          if (savedBrowse.viewMode === 'card' && savedBrowse.activeCardIndex > 0) {
+            pendingRestoreCardIdxRef.current = savedBrowse.activeCardIndex;
+          }
+          setShowOnboarding(false);
+          return;
+        }
+
         const saved = await AsyncStorage.getItem(VIEW_MODE_STORAGE_KEY);
         if (saved === 'list' || saved === 'card' || saved === 'map') {
           setViewMode(saved);
           setShowOnboarding(false);
+        } else if (skipOnboarding) {
+          // 외부 링크(/detail/[id]) 직접 진입 후 '홈으로' 클릭 시 온보딩 없이 바로 오늘의 추천 피드 표시
+          setViewMode('card');
+          setShowOnboarding(false);
+          await AsyncStorage.setItem(VIEW_MODE_STORAGE_KEY, 'card');
         } else {
           setShowOnboarding(true);
         }
@@ -402,7 +446,12 @@ export default function FeedScreen() {
   ]);
 
   useEffect(() => {
+    if (skipNextVisibleResetRef.current) {
+      skipNextVisibleResetRef.current = false;
+      return;
+    }
     setVisibleCount(LIST_PAGE_SIZE);
+    listScrollOffsetRef.current = 0;
   }, [
     activeSourceFilter,
     activeFilter,
@@ -417,6 +466,83 @@ export default function FeedScreen() {
   const paginatedListItems = useMemo(
     () => filteredItems.slice(0, visibleCount),
     [filteredItems, visibleCount]
+  );
+
+  // 상세 진입 전 현재 탭·필터·스크롤 상태 저장 (복귀 시 원상 복원)
+  const openDetail = useCallback(
+    (caseNumber: string) => {
+      saveBrowseState({
+        viewMode,
+        activeSourceFilter,
+        activeFilter,
+        activeUsageFilter,
+        activeYieldSegment,
+        activeYieldFilter,
+        activeEquityFilter,
+        sortMode,
+        searchQuery,
+        visibleCount,
+        listScrollOffset: listScrollOffsetRef.current,
+        activeCardIndex,
+        savedAt: Date.now(),
+      });
+      markAppNavigation();
+      router.push(`/detail/${encodeURIComponent(caseNumber)}`);
+    },
+    [
+      viewMode,
+      activeSourceFilter,
+      activeFilter,
+      activeUsageFilter,
+      activeYieldSegment,
+      activeYieldFilter,
+      activeEquityFilter,
+      sortMode,
+      searchQuery,
+      visibleCount,
+      activeCardIndex,
+      router,
+    ]
+  );
+
+  // 목록 스크롤 위치 복원 (리마운트/리하이드레이션 시)
+  useEffect(() => {
+    if (!isModeLoaded || viewMode !== 'list') return;
+    const targetY = pendingRestoreScrollRef.current;
+    if (targetY === null || targetY <= 0) return;
+    if (paginatedListItems.length === 0) return;
+
+    const applyScroll = () => {
+      try {
+        listRef.current?.scrollToOffset({ offset: targetY, animated: false });
+      } catch {}
+    };
+    applyScroll();
+    const t1 = setTimeout(applyScroll, 120);
+    const t2 = setTimeout(() => {
+      applyScroll();
+      pendingRestoreScrollRef.current = null;
+    }, 350);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [isModeLoaded, viewMode, paginatedListItems.length]);
+
+  // 스택 pop 복귀 시 스크롤 위치 유지 (마운트 유지 상태에서도 웹 스크롤 초기화 방어)
+  useFocusEffect(
+    useCallback(() => {
+      if (viewMode === 'list' && listScrollOffsetRef.current > 0) {
+        const savedY = listScrollOffsetRef.current;
+        const t = setTimeout(() => {
+          try {
+            listRef.current?.scrollToOffset({ offset: savedY, animated: false });
+          } catch {}
+        }, 60);
+        return () => clearTimeout(t);
+      }
+      return undefined;
+    }, [viewMode])
   );
 
   const handleSourceFilterChange = (src: SourceFilterType) => {
@@ -534,7 +660,7 @@ export default function FeedScreen() {
       <TouchableOpacity
         style={[styles.listCard, isHighYield && styles.listCardHighYield]}
         activeOpacity={0.92}
-        onPress={() => router.push(`/detail/${encodeURIComponent(item.case_number)}`)}
+        onPress={() => openDetail(item.case_number)}
       >
         <View style={styles.listImageWrap}>
           <Image source={{ uri: item.photo_url }} style={styles.listImage} resizeMode="cover" />
@@ -653,6 +779,22 @@ export default function FeedScreen() {
   // 오른쪽 가장자리에 다음 카드가 살짝(약 24~32px) 삐죽 보이도록 폭 계산
   const lookbookCardWidth = winWidth > 500 ? 360 : Math.max(280, winWidth - 58);
   const snapInterval = lookbookCardWidth + CARD_GAP;
+
+  // '오늘의 추천' 룩북 카드 위치 복원
+  useEffect(() => {
+    if (!isModeLoaded || viewMode !== 'card') return;
+    const targetIdx = pendingRestoreCardIdxRef.current;
+    if (targetIdx === null || targetIdx <= 0 || curatedItems.length === 0) return;
+    const clamped = Math.min(targetIdx, curatedItems.length - 1);
+    const t = setTimeout(() => {
+      try {
+        cardListRef.current?.scrollToOffset({ offset: clamped * snapInterval, animated: false });
+      } catch {}
+      setActiveCardIndex(clamped);
+      pendingRestoreCardIdxRef.current = null;
+    }, 120);
+    return () => clearTimeout(t);
+  }, [isModeLoaded, viewMode, curatedItems.length, snapInterval]);
 
   // 상하 헤더·탭바·네비바에 절대 안 씹히도록 사진 높이 반응형 계산
   const lookbookAvailHeight = Math.max(420, winHeight - 195);
@@ -809,7 +951,7 @@ export default function FeedScreen() {
               <TouchableOpacity
                 style={styles.lookbookCtaBtn}
                 activeOpacity={0.85}
-                onPress={() => router.push(`/detail/${encodeURIComponent(item.case_number)}`)}
+                onPress={() => openDetail(item.case_number)}
               >
                 <Text style={styles.lookbookCtaText}>자세히 보기 →</Text>
               </TouchableOpacity>
@@ -913,7 +1055,7 @@ export default function FeedScreen() {
             <TouchableOpacity
               style={styles.mapFloatingCard}
               activeOpacity={0.92}
-              onPress={() => router.push(`/detail/${encodeURIComponent(selectedMapItem.case_number)}`)}
+              onPress={() => openDetail(selectedMapItem.case_number)}
             >
               <Image
                 source={{ uri: selectedMapItem.photo_url }}
@@ -1374,11 +1516,16 @@ export default function FeedScreen() {
       {/* 3. 메인 뷰 */}
       {viewMode === 'list' && (
         <FlatList
+          ref={listRef}
           data={paginatedListItems}
           keyExtractor={(item) => item.case_number}
           renderItem={renderListItem}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          onScroll={(e) => {
+            listScrollOffsetRef.current = e.nativeEvent.contentOffset.y;
+          }}
+          scrollEventThrottle={32}
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={7}

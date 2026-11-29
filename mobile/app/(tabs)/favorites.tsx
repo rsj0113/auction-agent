@@ -13,6 +13,7 @@ import { FeedItem } from '../../types/feed';
 import { useFavorites } from '../../context/FavoritesContext';
 import { formatDDayLabel } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, isOnbidLease } from '../../utils/sourceBadge';
+import { markAppNavigation } from '../../utils/browseState';
 
 export default function FavoritesScreen() {
   const router = useRouter();
@@ -26,7 +27,10 @@ export default function FavoritesScreen() {
       <TouchableOpacity
         style={styles.card}
         activeOpacity={0.9}
-        onPress={() => router.push(`/detail/${encodeURIComponent(item.case_number)}`)}
+        onPress={() => {
+          markAppNavigation();
+          router.push(`/detail/${encodeURIComponent(item.case_number)}`);
+        }}
       >
         <Image source={{ uri: item.photo_url }} style={styles.thumb} resizeMode="cover" />
 

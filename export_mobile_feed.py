@@ -32,7 +32,7 @@ PUBLIC_INDEX_PATH = os.path.join(PUBLIC_DATA_DIR, "feed_index.json")
 PUBLIC_DETAILS_DIR = os.path.join(PUBLIC_DATA_DIR, "details")
 MOBILE_PHOTOS_DIR = os.path.join(BASE_DIR, "mobile", "public", "photos")
 SEED_ITEM_LIMIT = 40
-PINNED_SEED_CASES = ("2025타경104525",)
+PINNED_SEED_CASES = ("2025타경104525", "2025타경478")
 
 
 def _load_served_photo_sets():
@@ -502,22 +502,26 @@ def extract_all_tenants(
     return raw_entries, senior_assumed_deposit, senior_unknown_count
 
 
-def determine_difficulty(row: dict, malso_right: dict | None) -> tuple[str, str, str, int]:
+def determine_difficulty(
+    row: dict,
+    malso_right: dict | None,
+    tenants_list: list[dict] | None = None,
+    senior_assumed_dep: int = 0,
+    senior_unknown_cnt: int = 0,
+) -> tuple[str, str, str, int]:
     """
-    난이도 3단계 재분류:
-    - GREEN  / BEGINNER     (🟢 초급): 임차인 없음·말소기준 이하 전부 소멸 등 권리 심플 (안정적 소수익)
-    - YELLOW / INTERMEDIATE (🟡 중급): 대항력 임차인·배당 확인 등 약간의 권리 체크 필요
-    - RED    / ADVANCED     (🔴 고수): 유치권·지분·선순위·폐문부재 등 권리는 복잡하지만 할인율/기대수익 큰 물건
+    난이도 3단계 재분류 (extract_all_tenants 선순위/후순위 판정 반영):
+    - GREEN  / BEGINNER     (🟢 초급): 임차인 없음 또는 후순위 임차인만 존재(대항력 없음 · 인수금 0원)
+    - YELLOW / INTERMEDIATE (🟡 중급): 선순위 배당요구 또는 전입일/말소기준 미상(UNKNOWN) 등 보수적 체크 필요
+    - RED    / ADVANCED     (🔴 고수): 유치권·지분·선순위 미배당 보증금 인수 가능성 등 복잡 권리
 
     반환: (safety_grade, difficulty_level, right_summary, assumed_deposit)
     """
     special = (row.get("special_rights") or "").strip()
-    tenant_dep = int(row.get("tenant_deposit") or 0)
-    tenant_date = (row.get("tenant_registration_date") or "").strip()
-    payout_req = int(row.get("is_payout_requested") or 0)
     ai_verdict = (row.get("ai_verdict") or "").strip()
     ai_grade = (row.get("ai_grade") or "").upper()
     remarks = (row.get("remarks") or "").strip()
+    tenants = tenants_list or []
 
     # 고수 난이도 키워드 (유치권·지분·법정지상권·분묘기지권·폐문부재·인수 등)
     advanced_keywords = ["유치권", "법정지상권", "분묘기지권", "지분매각", "공유지분", "지분", "예고등기", "폐문부재", "매수인 인수", "인수"]
@@ -525,27 +529,36 @@ def determine_difficulty(row: dict, malso_right: dict | None) -> tuple[str, str,
 
     if matched_adv:
         kw_label = "·".join(dict.fromkeys(matched_adv[:2]))
-        assumed = tenant_dep if (tenant_dep > 0 and payout_req == 0) else 0
-        return "RED", "ADVANCED", f"{kw_label} 등 복잡 권리 · 고수용 하이리턴", assumed
+        return "RED", "ADVANCED", f"{kw_label} 등 복잡 권리 · 고수용 하이리턴", senior_assumed_dep
 
-    # 말소기준일 대비 선순위 판정 시도
-    is_senior = False
-    if tenant_date and malso_right and malso_right.get("date"):
-        t_clean = re.sub(r"[^0-9]", "", tenant_date)[:8]
-        m_clean = re.sub(r"[^0-9]", "", str(malso_right["date"]))[:8]
-        if len(t_clean) == 8 and len(m_clean) == 8 and t_clean < m_clean:
-            is_senior = True
+    # extract_all_tenants 결과의 seniority(SENIOR / JUNIOR / UNKNOWN) 기준 판정
+    if tenants:
+        seniors = [t for t in tenants if t.get("seniority") == "SENIOR"]
+        unknowns = [t for t in tenants if t.get("seniority") == "UNKNOWN"]
+        juniors = [t for t in tenants if t.get("seniority") == "JUNIOR"]
 
-    # 임차인 보증금 존재
-    if tenant_dep > 0:
-        if payout_req == 1 and not is_senior:
-            return "YELLOW", "INTERMEDIATE", f"세입자 배당요구 완료 · 배당순서만 체크", 0
-        elif payout_req == 1 and is_senior:
-            return "YELLOW", "INTERMEDIATE", f"선순위 세입자 배당요구 · 낙찰가 부족분 체크", 0
-        else:
-            return "RED", "ADVANCED", f"선순위 보증금 {format_krw_short(tenant_dep)}원 인수 가능성 체크", tenant_dep
-    elif payout_req == 1 or tenant_date:
-        return "YELLOW", "INTERMEDIATE", "세입자 점유·배당내역 한 번 더 확인", 0
+        if seniors:
+            if senior_assumed_dep > 0:
+                return (
+                    "RED",
+                    "ADVANCED",
+                    f"선순위 보증금 {format_krw_short(senior_assumed_dep)}원 인수 가능성 체크",
+                    senior_assumed_dep,
+                )
+            if senior_unknown_cnt > 0:
+                return "RED", "ADVANCED", "선순위 세입자 보증금 미상 · 인수 리스크 체크", 0
+            return "YELLOW", "INTERMEDIATE", "선순위 세입자 배당요구 · 낙찰가 부족분 체크", 0
+
+        if unknowns:
+            return "YELLOW", "INTERMEDIATE", "세입자 대항력·전입일 확인 필요 (인수 여부 체크)", 0
+
+        if juniors:
+            return (
+                "GREEN",
+                "BEGINNER",
+                f"후순위 세입자 {len(juniors)}명 · 대항력 없음 (인수금 0원)",
+                0,
+            )
 
     # AI 등급/판정 기반 (임차인·특수권리 없는 경우)
     if ai_grade in ("S", "A") or "안전" in ai_verdict or "SAFE" in ai_verdict or "소멸" in ai_verdict:
@@ -1077,8 +1090,32 @@ def generate_feed(limit: int | None = None) -> list[dict]:
 
         malso_right = extract_malso_right(rights_list)
 
+        # AI 권리분석 리포트 및 전체 임차인 목록을 난이도 판정 전에 먼저 파싱 (선/후순위 정밀 반영)
+        ai_json_raw = row.get("ai_report_json")
+        ai_report = {}
+        if ai_json_raw:
+            try:
+                ai_report = json.loads(ai_json_raw) if isinstance(ai_json_raw, str) else ai_json_raw
+                if not isinstance(ai_report, dict):
+                    ai_report = {}
+            except Exception:
+                ai_report = {}
+
+        tenants_list, senior_assumed_dep, senior_unknown_cnt = extract_all_tenants(
+            ai_report=ai_report,
+            remarks=row.get("remarks") or "",
+            row=row,
+            malso_right=malso_right,
+        )
+
         # 난이도 3단계 재분류 (🟢 초급 / 🟡 중급 / 🔴 고수)
-        safety_grade, difficulty, right_summary, assumed_deposit = determine_difficulty(row, malso_right)
+        safety_grade, difficulty, right_summary, assumed_deposit = determine_difficulty(
+            row,
+            malso_right,
+            tenants_list=tenants_list,
+            senior_assumed_dep=senior_assumed_dep,
+            senior_unknown_cnt=senior_unknown_cnt,
+        )
 
         # 시세차익(갭) 계산
         if market_price > min_bid:
@@ -1113,7 +1150,8 @@ def generate_feed(limit: int | None = None) -> list[dict]:
         elif discount_pct >= 30:
             headline = f"{discount_pct}% 떨어진 {hook_loc} {usage_label}, {min_short}대 노려볼까?"
         elif safety_grade == "GREEN":
-            headline = f"임차인 0명 · {hook_loc} {usage_label}, {min_short}에 깔끔하게 시작"
+            green_prefix = "인수금 0원" if tenants_list else "임차인 0명"
+            headline = f"{green_prefix} · {hook_loc} {usage_label}, {min_short}에 깔끔하게 시작"
         elif gap > 0:
             headline = f"{hook_loc} {pyeong_short}{usage_label}, {ref_short}보다 {gap_short} 저렴하게"
         else:
@@ -1194,24 +1232,7 @@ def generate_feed(limit: int | None = None) -> list[dict]:
             photo_source = "stock"
             photo_source_label = "🖼️ 참고 이미지"
 
-        # AI 권리분석 리포트 파싱 (기존 대시보드 알짜 기능 이식)
-        ai_json_raw = row.get("ai_report_json")
-        ai_report = {}
-        if ai_json_raw:
-            try:
-                ai_report = json.loads(ai_json_raw) if isinstance(ai_json_raw, str) else ai_json_raw
-                if not isinstance(ai_report, dict):
-                    ai_report = {}
-            except Exception:
-                ai_report = {}
-
-        # 전체 임차인 목록 파싱 (ai_report.tenants + remarks[임차인 현황] + 단일 컬럼 통합)
-        tenants_list, senior_assumed_dep, senior_unknown_cnt = extract_all_tenants(
-            ai_report=ai_report,
-            remarks=row.get("remarks") or "",
-            row=row,
-            malso_right=malso_right,
-        )
+        # AI 권리분석 리포트 & 임차인 파싱 결과는 상단에서 이미 산출됨
         effective_assumed_deposit = max(assumed_deposit, senior_assumed_dep)
 
         ai_analysis = {

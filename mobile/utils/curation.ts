@@ -8,7 +8,7 @@ import { getEstimatedYieldPct } from './investmentMetrics';
  * 피드에 해당 사건번호가 살아있는 한 최상단에 고정되며, 사라지면 자동 해제된다.
  * (상위 2건 무료 맛보기 `isFreePreviewCase`에도 자동 반영)
  */
-export const PINNED_TOP_CASE_NUMBERS: string[] = ['2025타경104525'];
+export const PINNED_TOP_CASE_NUMBERS: string[] = ['2025타경104525', '2025타경478'];
 
 /**
  * '오늘의 추천' TOP N 큐레이션 점수 산출 (매각 전용: 법원경매 + 공매 매각 · 임대 제외)

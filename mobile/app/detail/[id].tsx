@@ -18,7 +18,7 @@ import {
   NativeScrollEvent,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { FeedItem, TenantRecord } from '../../types/feed';
 import { useFavorites } from '../../context/FavoritesContext';
 import { useFeed } from '../../context/FeedContext';
@@ -27,6 +27,7 @@ import { formatDDayLabel } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, isOnbidItem, isOnbidLease } from '../../utils/sourceBadge';
 import { isFreePreviewCase } from '../../utils/curation';
 import { getBangGongjeInfo, getYieldTierMeta } from '../../utils/investmentMetrics';
+import { didComeFromApp, setSkipOnboardingAndDefaultCard } from '../../utils/browseState';
 
 type LoanPreset = 'normal' | 'first_home' | 'conservative';
 type TargetYieldMode = '6' | '8' | '10' | 'custom';
@@ -473,10 +474,39 @@ export default function DetailScreen() {
     };
   }, [item, equityCalc, targetYieldMode, customYieldInput, depositManInput, monthlyRentManInput]);
 
+  const handleReturnHome = () => {
+    if (didComeFromApp()) {
+      if (router.canGoBack()) {
+        router.back();
+        return;
+      }
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.history.length > 1) {
+        window.history.back();
+        return;
+      }
+    }
+    // 외부 링크(스레드 등)로 직접 진입해 앱 내 히스토리가 없으면 온보딩 없이 메인 피드(오늘의 추천)로 바로 이동
+    setSkipOnboardingAndDefaultCard();
+    router.replace('/');
+  };
+
+  const renderHeaderBackButton = () => (
+    <TouchableOpacity
+      onPress={handleReturnHome}
+      style={styles.headerBackBtn}
+      activeOpacity={0.75}
+      accessibilityRole="button"
+      accessibilityLabel="보던 화면 또는 홈으로 이동"
+    >
+      <Text style={styles.headerBackBtnText}>{didComeFromApp() ? '‹ 보던 화면' : '‹ 홈으로'}</Text>
+    </TouchableOpacity>
+  );
+
   if (!item || !equityCalc) {
     if (isLoadingFull || isDetailLoading) {
       return (
         <SafeAreaView style={styles.container}>
+          <Stack.Screen options={{ headerLeft: renderHeaderBackButton }} />
           <View style={styles.centerBox}>
             <ActivityIndicator size="large" color="#1C1917" />
             <Text style={[styles.errorText, { marginTop: 12, color: '#57534E' }]}>
@@ -488,9 +518,10 @@ export default function DetailScreen() {
     }
     return (
       <SafeAreaView style={styles.container}>
+        <Stack.Screen options={{ headerLeft: renderHeaderBackButton }} />
         <View style={styles.centerBox}>
           <Text style={styles.errorText}>매물 정보를 찾을 수 없습니다.</Text>
-          <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
+          <TouchableOpacity style={styles.backButton} onPress={handleReturnHome}>
             <Text style={styles.backButtonText}>목록으로 돌아가기</Text>
           </TouchableOpacity>
         </View>
@@ -557,6 +588,7 @@ export default function DetailScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
+      <Stack.Screen options={{ headerLeft: renderHeaderBackButton }} />
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -1810,7 +1842,7 @@ export default function DetailScreen() {
         <View style={styles.bottomBarInner}>
           <TouchableOpacity
             style={styles.homeActionBtn}
-            onPress={() => router.push('/')}
+            onPress={handleReturnHome}
             activeOpacity={0.85}
             accessibilityRole="button"
             accessibilityLabel="홈으로 이동"
@@ -1923,6 +1955,17 @@ const styles = StyleSheet.create({
   backButtonText: {
     color: '#ffffff',
     fontWeight: '700',
+  },
+  headerBackBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginLeft: 4,
+    borderRadius: 10,
+  },
+  headerBackBtnText: {
+    color: '#111827',
+    fontSize: 15,
+    fontWeight: '800',
   },
 
   // 1. 사진 갤러리
