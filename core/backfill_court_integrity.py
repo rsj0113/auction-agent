@@ -62,6 +62,52 @@ def ensure_columns(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+_SIDO_CODE_PREFIX = {"서울": "11", "인천": "28", "경기": "41"}
+_INCHEON_REORG_GU = {"서구", "서해구", "검단구"}
+
+
+def check_location_sgg_consistency(
+    location: str, addr_sgg: str, addr_emd: str = "", legal_div_no: str = ""
+) -> tuple[bool, str]:
+    """시/도 정규화, 구/군 토큰, 법정동코드 시/도 일치 여부를 검증한다."""
+    loc = re.sub(r"^사용본거지\s*:\s*", "", (location or "").strip())
+    loc = re.sub(r"\[[^\]]*\]", " ", loc)
+    loc = re.sub(r"\s+", " ", loc).strip()
+    sgg = (addr_sgg or "").strip()
+    if not loc or not sgg or sgg in (":", "-"):
+        return True, ""
+
+    sido_map = {
+        "서울특별시": "서울", "서울시": "서울", "서울": "서울",
+        "경기도": "경기", "경기": "경기",
+        "인천광역시": "인천", "인천시": "인천", "인천": "인천",
+    }
+    toks = loc.split()
+    sido = sido_map.get(toks[0], "") if toks else ""
+
+    # 1) 법정동코드 앞 2자리(시/도) 일치 확인
+    ldiv = (legal_div_no or "").strip()
+    if sido and len(ldiv) >= 5 and sido in _SIDO_CODE_PREFIX:
+        if ldiv[:2] != _SIDO_CODE_PREFIX[sido]:
+            return False, f"SIDO_CODE_MISMATCH({sido}!={ldiv[:2]})"
+
+    # 2) 구/군 토큰 일치 확인 (예: 수원시 팔달구 vs 권선구, 용인시 처인구 vs 기흥구)
+    loc_sgg = ""
+    if len(toks) >= 2 and sido:
+        if len(toks) >= 3 and toks[2].endswith("구") and not toks[1].endswith("구"):
+            loc_sgg = f"{toks[1]} {toks[2]}"
+        elif toks[1].endswith(("시", "군", "구")):
+            loc_sgg = toks[1]
+
+    if loc_sgg:
+        loc_last = loc_sgg.split()[-1]
+        sgg_last = sgg.split()[-1]
+        if loc_last != sgg_last and not (loc_last in _INCHEON_REORG_GU and sgg_last in _INCHEON_REORG_GU):
+            return False, f"GU_MISMATCH(loc={loc_sgg}!=sgg={sgg})"
+
+    return True, ""
+
+
 def merge_eulgu_into_rights_list(rights_list: list, remarks: str) -> list:
     """P1-2: remarks의 [매각물건명세서 을구/최선순위설정] 첫 줄을 파싱해 rights_list에 중복 없이 병합한다."""
     items = [dict(x) for x in rights_list if isinstance(x, dict)] if isinstance(rights_list, list) else []

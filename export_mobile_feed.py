@@ -210,14 +210,41 @@ def format_krw_short(val: int) -> str:
     return f"{man:,}만"
 
 
+def _clean_location_for_region(location: str) -> str:
+    """사용본거지 접두사, 대괄호 부가설명, 중복 시/도·시/군/구(서해구/서구 등)를 정리한다."""
+    loc = (location or "").strip()
+    loc = re.sub(r"^사용본거지\s*:\s*", "", loc).strip()
+    loc = re.sub(r"\[[^\]]*\]", " ", loc)
+    # '인천광역시 서해구 왕길동 인천광역시 서구 왕길동 ...' 같은 중복 주소 앞부분 정리
+    m_dup = re.match(
+        r"^(?:인천광역시|인천|서울특별시|서울|경기도|경기)\s+\S+\s+\S+\s+((?:인천광역시|인천|서울특별시|서울|경기도|경기)\s+.+)$",
+        loc,
+    )
+    if m_dup:
+        loc = m_dup.group(1).strip()
+    return re.sub(r"\s+", " ", loc).strip()
+
+
 def build_full_region_label(location: str, sgg: str, emd: str) -> str:
     """
     '서울 성동구 마장동', '경기 파주시 와동동', '인천 부평구 부평동' 등
     시/도 + 시/군/구 + 동/읍/면이 명확히 보이도록 정규화.
     """
-    loc = (location or "").strip()
+    raw_loc = (location or "").strip()
+    is_use_bon = raw_loc.startswith("사용본거지")
+    loc = _clean_location_for_region(raw_loc)
     sgg_c = (sgg or "").strip()
     emd_c = (emd or "").strip()
+
+    if sgg_c in (":", "-", "미상"):
+        sgg_c = ""
+    # 도로명('왕십리로 407', '신림로17길 81-7', '송양로')이나 건물 동('1동')은 emd에서 제외
+    if emd_c and (
+        "," in emd_c
+        or re.search(r"(?:로|길)\s*\d*", emd_c)
+        or re.match(r"^(?:\d+동|오피스텔동|:|-)$", emd_c)
+    ):
+        emd_c = ""
 
     sido_map = {
         "서울특별시": "서울", "서울시": "서울", "서울": "서울",
@@ -241,20 +268,36 @@ def build_full_region_label(location: str, sgg: str, emd: str) -> str:
                     sido = short_v
                     break
 
-    # sgg가 비어있으면 location 토큰에서 보완
-    if not sgg_c and len(tokens) >= 2:
-        sgg_c = tokens[1]
-        if len(tokens) >= 3 and tokens[2].endswith("구") and not sgg_c.endswith("구"):
-            sgg_c = f"{sgg_c} {tokens[2]}"
+    # location에서 명시적 구/군 추출 (예: '수원시 권선구', '용인시 기흥구', '강남구')
+    loc_sgg = ""
+    if len(tokens) >= 2 and sido:
+        cand1 = tokens[1]
+        if len(tokens) >= 3 and tokens[2].endswith("구") and not cand1.endswith("구"):
+            loc_sgg = f"{cand1} {tokens[2]}"
+        elif cand1.endswith(("시", "군", "구")):
+            loc_sgg = cand1
 
-    # emd가 비어있으면 괄호 내 동/읍/면 또는 토큰에서 보완
+    # sgg가 비어있거나 location의 명시적 구/군과 충돌하면(서구/서해구/검단구 제외) location 우선
+    if not sgg_c and loc_sgg:
+        sgg_c = loc_sgg
+    elif sgg_c and loc_sgg:
+        sgg_last = sgg_c.split()[-1]
+        loc_last = loc_sgg.split()[-1]
+        reorg_ok = {"서구", "서해구", "검단구"}
+        if sgg_last != loc_last and not (sgg_last in reorg_ok and loc_last in reorg_ok):
+            sgg_c = loc_sgg
+            # 구/군이 바뀌었으면 기존 emd도 폐기하고 location에서 재추출
+            emd_c = ""
+
+    # emd가 비어있으면 괄호 내 법정동(건물 '1동' 제외) 또는 토큰에서 보완
     if not emd_c:
-        m_paren = re.search(r"\(([가-힣0-9]+(?:동|읍|면|가))", loc)
-        if m_paren:
+        m_paren = re.search(r"\(([가-힣]+[동읍면리가])(?:\s*,|\))", loc)
+        if m_paren and not re.match(r"^(?:\d+동|오피스텔동)$", m_paren.group(1)):
             emd_c = m_paren.group(1)
         else:
-            for tk in tokens[2:5]:
-                if re.match(r"^[가-힣0-9]+(동|읍|면|리)$", tk):
+            start_idx = 3 if (len(tokens) >= 3 and tokens[2].endswith("구")) else 2
+            for tk in tokens[start_idx : start_idx + 3]:
+                if re.match(r"^[가-힣0-9]+(동|읍|면|리|가)$", tk) and not re.match(r"^\d+동$", tk):
                     emd_c = tk
                     break
 
@@ -262,7 +305,6 @@ def build_full_region_label(location: str, sgg: str, emd: str) -> str:
     if sido:
         parts.append(sido)
     if sgg_c:
-        # '경기 안양시 동안구' -> 중복 sido 제거
         sgg_clean = re.sub(r"^(서울특별시|경기도|인천광역시|서울|경기|인천)\s*", "", sgg_c).strip()
         if sgg_clean and sgg_clean not in parts:
             parts.append(sgg_clean)
@@ -271,6 +313,8 @@ def build_full_region_label(location: str, sgg: str, emd: str) -> str:
 
     if parts:
         return " ".join(parts)
+    if is_use_bon:
+        return "소재지 확인 필요"
     return " ".join(tokens[:3]) if tokens else "수도권"
 
 
@@ -306,6 +350,89 @@ def calculate_d_day(auction_date_str: str) -> str:
             return "차기 기일 대기"
     except Exception:
         return "기일 미정"
+
+
+def sync_ai_analysis_with_price(ai_analysis: dict, appraisal: int, min_bid: int, ai_model: str = "") -> tuple[dict, str]:
+    """현재 감정가·최저가 기준으로 ai_analysis 내 할인율(%) 문구와 suggested_bid를 정합성 있게 재계산한다."""
+    out = dict(ai_analysis)
+    has_valid_ratio = appraisal > 0 and 0 < min_bid <= appraisal
+    actual_disc = round((appraisal - min_bid) / appraisal * 100, 1) if has_valid_ratio else None
+
+    def _rewrite_pct_text(txt: str) -> tuple[str, bool]:
+        if not txt:
+            return txt, False
+        changed = False
+        if actual_disc is None:
+            new_txt = re.sub(
+                r"(?:감정가\s*대비\s*)?-?\d+(?:\.\d+)?%\s*(?:할인|저렴)|할인율\s*[: ]*-?\d+(?:\.\d+)?%(?:로\s*비정상적[^\n,.]*)?",
+                "감정가·최저가 확인 필요",
+                txt,
+            )
+            return new_txt, (new_txt != txt)
+
+        def _repl(m: re.Match) -> str:
+            nonlocal changed
+            full = m.group(0)
+            num_str = next((g for g in m.groups() if g is not None), None)
+            if num_str is None:
+                return full
+            try:
+                old_p = float(num_str)
+            except ValueError:
+                return full
+            if abs(old_p - actual_disc) >= 5.0 or old_p < 0 or old_p >= 100:
+                changed = True
+                return full.replace(num_str, f"{actual_disc:.1f}")
+            return full
+
+        new_txt = re.sub(
+            r"(?:감정가\s*대비\s*|할인율\s*[: ]*)(-?\d+(?:\.\d+)?)\s*%|(-?\d+(?:\.\d+)?)\s*%\s*할인",
+            _repl,
+            txt,
+        )
+        if actual_disc < 40.0 and "비정상적" in new_txt and changed:
+            new_txt = f"감정가 대비 {actual_disc:.1f}% 할인 · 권리·현황조사서 세부 확인 필요"
+        return new_txt, changed
+
+    disc_changed = False
+    for k in ("verdict", "analysis_detail"):
+        nv, ch = _rewrite_pct_text(str(out.get(k) or ""))
+        out[k] = nv
+        disc_changed = disc_changed or ch
+
+    for lk in ("key_points", "risks"):
+        lst = out.get(lk)
+        if isinstance(lst, list):
+            new_lst = []
+            for item_s in lst:
+                nv, ch = _rewrite_pct_text(str(item_s))
+                new_lst.append(nv)
+                disc_changed = disc_changed or ch
+            out[lk] = new_lst
+
+    sb_raw = str(out.get("suggested_bid") or "")
+    m_sb = re.search(r"([\d,]+)\s*원", sb_raw)
+    bid_status = "ok"
+    if min_bid > 0:
+        target_bid = int(round(min_bid * 1.03))
+        if m_sb:
+            sb_val = int(m_sb.group(1).replace(",", ""))
+            dev = abs(sb_val - target_bid) / target_bid
+            if dev > 0.01:
+                if ai_model == "Rule-Engine" or sb_val < min_bid or sb_val > min_bid * 1.15 or disc_changed:
+                    out["suggested_bid"] = f"{target_bid:,}원 부근"
+                    bid_status = "bid_fixed"
+                else:
+                    bid_status = "intended_bid"
+        elif not sb_raw or "정보없음" in sb_raw:
+            out["suggested_bid"] = f"{target_bid:,}원 부근"
+            bid_status = "bid_fixed"
+
+    if actual_disc is None and disc_changed:
+        return out, "neutral"
+    if disc_changed:
+        return out, "disc_fixed"
+    return out, bid_status
 
 
 def extract_malso_right(rights_list: list, remarks: str = "") -> dict | None:
@@ -1469,6 +1596,12 @@ def generate_feed(limit: int | None = None) -> list[dict]:
             "assumed_deposit_str": format_krw(effective_assumed_deposit),
             "senior_unknown_count": senior_unknown_cnt,
         }
+        ai_analysis, _ai_sync_status = sync_ai_analysis_with_price(
+            ai_analysis,
+            appraisal=appraisal,
+            min_bid=min_bid,
+            ai_model=str(row.get("ai_model") or ai_report.get("ai_model") or ""),
+        )
 
         # 유찰/매각 기일 히스토리 (실제 법원 기일내역 우선)
         bid_history = build_bid_history(

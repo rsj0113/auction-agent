@@ -2076,6 +2076,21 @@ class AuctionCrawler:
                     # 첫 번째 물건에만 덤프 적용 (이미 저장됐으면 빈 경로 전달)
                     _dump = debug_dump_path if (debug_dump_path and not extracted_items) else ""
                     detail_info = self._parse_detail_json(raw_detail, raw_curst=raw_curst, debug_dump_path=_dump, expected_cs_no=api_cs_no)
+                    try:
+                        from core.backfill_court_integrity import check_location_sgg_consistency
+                        _loc_ok, _loc_reason = check_location_sgg_consistency(
+                            location,
+                            detail_info.get("addr_sgg") or "",
+                            detail_info.get("addr_emd") or "",
+                            detail_info.get("legal_div_no") or "",
+                        )
+                        if not _loc_ok:
+                            console.print(f"[bold yellow]⚠️ [주소 정합성 차단] {case_number}: {_loc_reason} — addr_sgg/emd 초기화[/bold yellow]")
+                            detail_info["addr_sgg"] = ""
+                            detail_info["addr_emd"] = ""
+                            detail_info["legal_div_no"] = ""
+                    except Exception:
+                        pass
                     dma = (raw_detail.get('data') or {}).get('dma_result') or {}
                     api_gds = dma.get('dspslGdsDxdyInfo') or {}
                     if api_gds and case_number not in case_detail_cache:
