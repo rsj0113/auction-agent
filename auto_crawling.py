@@ -1059,11 +1059,13 @@ class AuctionCrawler:
             for obj in obj_list:
                 if not isinstance(obj, dict):
                     continue
-                # 면적
+                # 면적 ('3층 40.606㎡\n4층 42.2713㎡' 등에서 층수 숫자 오파싱 방지)
                 ar_str = str(obj.get('objctArDts') or '')
-                m = re.search(r'([\d.]+)', ar_str)
-                if m:
-                    area_m2 += float(m.group(1))
+                m2_vals = [float(x.replace(',', '')) for x in re.findall(r'([\d,]+\.?\d*)\s*(?:㎡|m²)', ar_str)]
+                if m2_vals:
+                    area_m2 += sum(m2_vals)
+                elif re.fullmatch(r'[\d,.]+', ar_str.strip()):
+                    area_m2 += float(ar_str.strip().replace(',', ''))
                 # 층수 — flrNo 또는 objctFlrNo
                 for fk in ('flrNo', 'objctFlrNo', 'gdsFlrNo', 'floorNo'):
                     fv = obj.get(fk)

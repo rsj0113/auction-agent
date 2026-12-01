@@ -239,9 +239,11 @@ def _parse_curst_and_detail(row: dict, det: dict, curst: dict) -> dict | None:
             if not isinstance(o, dict):
                 continue
             ar_str = str(o.get("objctArDts") or "")
-            m = re.search(r"([\d.]+)", ar_str)
-            if m:
-                total_m2 += float(m.group(1))
+            m2_vals = [float(x.replace(",", "")) for x in re.findall(r"([\d,]+\.?\d*)\s*(?:㎡|m²)", ar_str)]
+            if m2_vals:
+                total_m2 += sum(m2_vals)
+            elif re.fullmatch(r"[\d,.]+", ar_str.strip()):
+                total_m2 += float(ar_str.strip().replace(",", ""))
         if total_m2 > 0:
             area_m2 = round(total_m2, 2)
             area_pyeong = round(area_m2 / 3.305785, 1)

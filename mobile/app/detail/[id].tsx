@@ -758,7 +758,7 @@ export default function DetailScreen() {
               <Text style={styles.headlineText}>{item.headline}</Text>
               <Text style={styles.locationText}>
                 {item.location} · {item.usage}
-                {item.area_pyeong > 0 ? ` · ${item.area_pyeong}평` : ''}
+                {item.area_pyeong > 0 ? ` · ${item.area_pyeong}평` : ' · 면적 미상'}
               </Text>
               {/* 입찰/매각 기일 상단 요약 줄 (초대 코드 잠금과 무관하게 항상 선명히 노출) */}
               {(() => {
