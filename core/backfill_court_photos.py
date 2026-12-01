@@ -320,17 +320,22 @@ async def crawl_missing_court_photos(
                         }
                     })
                 });
-                if (!resp.ok) return { case_number, error: 'HTTP ' + resp.status, pics: [] };
+                if (!resp.ok) return { case_number, csNo, respCsNo: '', error: 'HTTP ' + resp.status, pics: [] };
                 const json = await resp.json();
                 const dma = (json && json.data && json.data.dma_result) || {};
                 const rawPics = Array.isArray(dma.csPicLst) ? dma.csPicLst : [];
+                const respCsNo = String(
+                    (dma.csBaseInfo && dma.csBaseInfo.csNo)
+                    || (rawPics[0] && rawPics[0].csNo)
+                    || ''
+                ).trim();
                 const pics = rawPics.slice(0, 5).map((p, i) => ({
                     seq: String(p.cortAuctnPicSeq || (i + 1)),
                     b64: (p.picFile || '').trim(),
                 })).filter(p => p.b64.length > 100);
-                return { case_number, error: null, pics };
+                return { case_number, csNo, respCsNo, error: null, pics };
             } catch (err) {
-                return { case_number, error: String(err), pics: [] };
+                return { case_number, csNo, respCsNo: '', error: String(err), pics: [] };
             }
         };
         return await Promise.all(items.map(fetchOne));
@@ -384,6 +389,27 @@ async def crawl_missing_court_photos(
                 t = target_by_cn.get(cn)
                 if not t:
                     continue
+                req_cs_no = (res.get("csNo") or "").strip()
+                resp_cs_no = (res.get("respCsNo") or "").strip()
+                if req_cs_no and resp_cs_no and resp_cs_no != req_cs_no:
+                    print(f"⚠️ [P0-1 사진 불일치] {cn}(요청={req_cs_no}, 응답={resp_cs_no}) — 폐기 후 1회 재시도", flush=True)
+                    retry_item = next((p_it for p_it in payload if p_it["case_number"] == cn), None)
+                    retried = None
+                    if retry_item:
+                        try:
+                            await asyncio.sleep(0.6)
+                            r_list = await page.evaluate(fetch_batch_js, [retry_item])
+                            retried = r_list[0] if r_list else None
+                        except Exception:
+                            retried = None
+                    r2_cs = (retried or {}).get("respCsNo", "").strip() if retried else ""
+                    if not retried or (req_cs_no and r2_cs and r2_cs != req_cs_no):
+                        print(f"🚨 [P0-1 사진 재시도 불일치 폐기] {cn}(요청={req_cs_no}, 응답={r2_cs}) — curst_checked=0 유지", flush=True)
+                        cur.execute("UPDATE auction_items SET curst_checked = 0 WHERE case_number = ?", (cn,))
+                        empty_items += 1
+                        continue
+                    res = retried
+
                 pics = res.get("pics") or []
                 if not pics:
                     empty_items += 1

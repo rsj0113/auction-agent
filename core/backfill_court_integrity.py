@@ -456,13 +456,47 @@ async def run_live_backfill(limit: int = 0, priority_only: bool = False) -> Dict
                 continue
 
             row_map = {r["case_number"]: r for r in chunk}
+            payload_by_cn = {p[0]: p for p in payload}
             batch_parsed = 0
             for res in results:
                 cn = res.get("cn")
                 if res.get("err") or not cn:
                     failed_cnt += 1
                     continue
-                parsed = _parse_curst_and_detail(row_map[cn], res.get("det") or {}, res.get("curst") or {})
+                det = res.get("det") or {}
+                expected_cs = payload_by_cn[cn][1] if cn in payload_by_cn else to_api_cs_no(cn)
+                dma_det = (det.get("data") or {}).get("dma_result") or {}
+                resp_cs = str((dma_det.get("csBaseInfo") or {}).get("csNo") or "").strip()
+                if not resp_cs:
+                    _pics = dma_det.get("csPicLst") or []
+                    if _pics and isinstance(_pics[0], dict):
+                        resp_cs = str(_pics[0].get("csNo") or "").strip()
+                if expected_cs and resp_cs and resp_cs != expected_cs:
+                    print(f"⚠️ [P0-1 백필 불일치] {cn}(요청={expected_cs}, 응답={resp_cs}) — 폐기 후 1회 재시도")
+                    retried = None
+                    try:
+                        await asyncio.sleep(0.6)
+                        r_list = await page.evaluate(fetch_batch_js, [payload_by_cn[cn]])
+                        retried = r_list[0] if r_list else None
+                    except Exception:
+                        retried = None
+                    det2 = (retried or {}).get("det") or {}
+                    dma2 = (det2.get("data") or {}).get("dma_result") or {}
+                    resp_cs2 = str((dma2.get("csBaseInfo") or {}).get("csNo") or "").strip()
+                    if not resp_cs2:
+                        _pics2 = dma2.get("csPicLst") or []
+                        if _pics2 and isinstance(_pics2[0], dict):
+                            resp_cs2 = str(_pics2[0].get("csNo") or "").strip()
+                    if not retried or retried.get("err") or (expected_cs and resp_cs2 and resp_cs2 != expected_cs):
+                        print(f"🚨 [P0-1 백필 재시도 불일치 폐기] {cn}(요청={expected_cs}, 응답={resp_cs2}) — curst_checked=0 유지")
+                        conn.execute("UPDATE auction_items SET curst_checked = 0 WHERE case_number = ?", (cn,))
+                        conn.commit()
+                        failed_cnt += 1
+                        continue
+                    res = retried
+                    det = det2
+
+                parsed = _parse_curst_and_detail(row_map[cn], det, res.get("curst") or {})
                 if parsed:
                     pending_updates.append(parsed)
                     updated_cnt += 1

@@ -719,7 +719,24 @@ class AuctionCrawler:
             "is_payout_requested": is_payout_requested
         }
 
-    def _parse_detail_json(self, raw: dict, raw_curst: dict = None, debug_dump_path: str = "") -> dict:
+    @staticmethod
+    def _verify_detail_cs_no(raw_detail: dict, expected_cs_no: str) -> tuple[bool, str]:
+        """P0-1: 상세 응답(csBaseInfo.csNo 또는 csPicLst[0].csNo)이 요청 사건번호와 일치하는지 검증한다."""
+        if not raw_detail or not isinstance(raw_detail, dict):
+            return True, ""
+        dma = (raw_detail.get('data') or {}).get('dma_result') or {}
+        if not isinstance(dma, dict) or not dma:
+            return True, ""
+        resp_cs = str((dma.get('csBaseInfo') or {}).get('csNo') or '').strip()
+        if not resp_cs:
+            pics = dma.get('csPicLst') or []
+            if pics and isinstance(pics[0], dict):
+                resp_cs = str(pics[0].get('csNo') or '').strip()
+        if expected_cs_no and resp_cs and resp_cs != expected_cs_no:
+            return False, resp_cs
+        return True, resp_cs
+
+    def _parse_detail_json(self, raw: dict, raw_curst: dict = None, debug_dump_path: str = "", expected_cs_no: str = "") -> dict:
         """selectAuctnCsSrchRslt.on 및 selectCurstExmndc.on(현황조사서) 응답에서 권리관계·임차인 정보를 추출한다."""
         rights_list = []
         tenant_registration_date = ""
@@ -1133,7 +1150,8 @@ class AuctionCrawler:
                     if not isinstance(p_item, dict):
                         continue
                     b64_str = (p_item.get('picFile') or '').strip()
-                    cs_no_val = str(p_item.get('csNo') or '')
+                    # P0-1: 사진 파일명은 응답 csNo가 아니라 요청 사건번호(expected_cs_no) 기준으로 생성
+                    cs_no_val = expected_cs_no or str(p_item.get('csNo') or '')
                     p_seq = str(p_item.get('cortAuctnPicSeq') or len(photos) + 1)
                     
                     if b64_str and len(b64_str) > 100:
@@ -1809,13 +1827,15 @@ class AuctionCrawler:
 
                         seed = detail_captured[0] if detail_captured else {}
                         cort_ofc_cd = ((seed.get('data') or {}).get('dma_result') or {}).get('csBaseInfo', {}).get('cortOfcCd', '')
-                        seed_cs_no = ((seed.get('data') or {}).get('dma_result') or {}).get('csBaseInfo', {}).get('csNo', '')
-                        # moveDtlPage 첫 번째 항목의 상세를 basic_items[0]에 캐싱
-                        basic_items[0]['_seed_detail'] = seed
-                        seed_row_id = basic_items[0].get('row_id', -1)
-                        for bi in basic_items:
-                            if bi.get('row_id') == seed_row_id:
-                                bi['_seed_detail'] = seed
+                        seed_cs_no = str(((seed.get('data') or {}).get('dma_result') or {}).get('csBaseInfo', {}).get('csNo', '') or '').strip()
+                        # P0-2: 그리드 0행 인덱스 캐싱 제거 — seed_cs_no가 일치하는 항목에만 부착
+                        if seed_cs_no:
+                            _kind_map = {'타경': '0130', '타특': '0140', '타기': '0150'}
+                            for bi in basic_items:
+                                _cn_m = re.match(r'(\d{4})(타경|타특|타기)\s*(\d+)', bi.get('case_number', ''))
+                                _bi_cs = (_cn_m.group(1) + _kind_map.get(_cn_m.group(2), '0130') + _cn_m.group(3).zfill(6)) if _cn_m else ''
+                                if _bi_cs and _bi_cs == seed_cs_no:
+                                    bi['_seed_detail'] = seed
                         console.print(f"[dim]🔑 cortOfcCd 확보: {cort_ofc_cd or '실패'}[/dim]")
 
                 # ── Phase 3: 각 물건 상세 fetch (frame 상태 무관하게 동작) ──
@@ -1842,6 +1862,7 @@ class AuctionCrawler:
                         }},
                         credentials: 'same-origin',
                         body: JSON.stringify({{
+                            // [P1-1 규칙] 현재 DB PK는 case_number 단독이며, 1사건 N물건 시 1번 물건(dspslGdsSeq='1')만 사건 대표로 저장한다.
                             dma_srchGdsDtlSrch: {{
                                 csNo: csNo, cortOfcCd: cortOfcCd,
                                 dspslGdsSeq: '1', pgmId: 'PGJ151F01'
@@ -1876,7 +1897,8 @@ class AuctionCrawler:
                 }}
                 """
                 extracted_items = []
-                row_detail_cache: dict = {}
+                # P0-2: DOM row_id가 아닌 case_number 키 캐시 사용
+                case_detail_cache: dict = {}
                 # 기존 DB 물건 빠른 조회용 맵 + 신규 물건 Phase 1 즉시 선등록 (전체 매물 즉시 노출)
                 existing_map: dict = {}
                 try:
@@ -1955,18 +1977,18 @@ class AuctionCrawler:
 
                     console.print(f"[bold cyan]👉 {case_number} 상세 API 호출 중...[/bold cyan]")
 
+                    api_cs_no = _to_api_cs_no(case_number)
                     item_cort_code = bi.get('bo_cd') or cort_ofc_cd
                     matched_cort_code = item_cort_code
                     if bi.get('_seed_detail'):
                         raw_detail = bi['_seed_detail']
                         console.print(f"[dim]📡 상세(seed): 성공[/dim]")
-                    elif row_id in row_detail_cache:
-                        raw_detail = row_detail_cache[row_id]
+                    elif case_number in case_detail_cache:
+                        raw_detail = case_detail_cache[case_number]
                         console.print(f"[dim]📡 상세(캐시): 재사용[/dim]")
                     elif item_cort_code:
                         await asyncio.sleep(random.uniform(1.0, 2.0))
                         try:
-                            api_cs_no = _to_api_cs_no(case_number)
                             raw_detail = await page.evaluate(fetch_js, [api_cs_no, item_cort_code])
                             if raw_detail and raw_detail.get('error'):
                                 raw_detail = {}
@@ -2003,12 +2025,39 @@ class AuctionCrawler:
                     else:
                         raw_detail = {}
 
+                    # P0-1: 상세 응답 사건번호 정합성 가드 (불일치 시 폐기 + 1회 재시도, 재실패 시 curst_checked=0 유지)
+                    _cs_ok, _resp_cs = self._verify_detail_cs_no(raw_detail, api_cs_no)
+                    if not _cs_ok:
+                        console.print(f"[bold yellow]⚠️ [P0-1 정합성 불일치] {case_number}(요청={api_cs_no}) vs 응답={_resp_cs} — 폐기 후 1회 재시도[/bold yellow]")
+                        raw_detail = {}
+                        _retry_cort = matched_cort_code or item_cort_code
+                        if _retry_cort:
+                            await asyncio.sleep(random.uniform(0.8, 1.4))
+                            try:
+                                _retry_det = await page.evaluate(fetch_js, [api_cs_no, _retry_cort])
+                                if _retry_det and not _retry_det.get('error'):
+                                    _msg_r = _retry_det.get('message') or ''
+                                    if '차단' not in _msg_r and '비정상' not in _msg_r:
+                                        raw_detail = _retry_det
+                            except Exception:
+                                raw_detail = {}
+                        _cs_ok2, _resp_cs2 = self._verify_detail_cs_no(raw_detail, api_cs_no)
+                        if not _cs_ok2:
+                            console.print(f"[bold red]🚨 [P0-1 재시도 불일치 폐기] {case_number}(요청={api_cs_no}) vs 응답={_resp_cs2} — curst_checked=0 유지 및 저장 차단[/bold red]")
+                            raw_detail = {}
+                            try:
+                                with sqlite3.connect(DB_FILE_PATH) as _mconn:
+                                    _mconn.execute("UPDATE auction_items SET curst_checked = 0 WHERE case_number = ?", (case_number,))
+                            except Exception:
+                                pass
+                            continue
+
                     # ── 현황조사서(임차인 상세) API 호출 ──
                     raw_curst = {}
                     target_cort = matched_cort_code or cort_ofc_cd
                     if target_cort:
                         try:
-                            raw_curst = await page.evaluate(fetch_curst_js, [case_number, target_cort])
+                            raw_curst = await page.evaluate(fetch_curst_js, [api_cs_no, target_cort])
                             if raw_curst and raw_curst.get('error'):
                                 raw_curst = {}
                             elif raw_curst:
@@ -2024,11 +2073,11 @@ class AuctionCrawler:
 
                     # 첫 번째 물건에만 덤프 적용 (이미 저장됐으면 빈 경로 전달)
                     _dump = debug_dump_path if (debug_dump_path and not extracted_items) else ""
-                    detail_info = self._parse_detail_json(raw_detail, raw_curst=raw_curst, debug_dump_path=_dump)
+                    detail_info = self._parse_detail_json(raw_detail, raw_curst=raw_curst, debug_dump_path=_dump, expected_cs_no=api_cs_no)
                     dma = (raw_detail.get('data') or {}).get('dma_result') or {}
                     api_gds = dma.get('dspslGdsDxdyInfo') or {}
-                    if api_gds and row_id not in row_detail_cache:
-                        row_detail_cache[row_id] = raw_detail
+                    if api_gds and case_number not in case_detail_cache:
+                        case_detail_cache[case_number] = raw_detail
                     if api_gds.get('aeeEvlAmt') and appraisal == 0:
                         appraisal = int(api_gds['aeeEvlAmt'])
 
@@ -2274,6 +2323,8 @@ async def main():
                         help="크롤링 없이 DB 전체 물건을 AI 재분석 (권리분석엔진 재실행 포함)")
     parser.add_argument("--fast-rule", action="store_true",
                         help="대량 수집 시 OpenAI 호출 대신 고속 Rule-Engine으로 즉시 분석 적재")
+    parser.add_argument("--force-detail", default="",
+                        help="P0-3: 강제 상세 재수집 사건번호 (쉼표 구분 또는 @파일경로, 증분 스킵·COALESCE 우회)")
     args = parser.parse_args()
 
     global BUILDING_TYPE_CODE
@@ -2282,6 +2333,193 @@ async def main():
 
     # 데이터베이스 추적 및 상태 보존을 위한 DBAgent 인스턴스 초기화
     db_agent = AuctionDBAgent()
+
+    # ── P0-3: 오염 사건 강제 상세 재수집 (--force-detail) ───────────────────
+    if args.force_detail:
+        raw_fd = args.force_detail.strip()
+        if raw_fd.startswith("@") and os.path.exists(raw_fd[1:]):
+            with open(raw_fd[1:], encoding="utf-8") as _fdf:
+                target_cns = [x.strip() for x in re.split(r"[\s,]+", _fdf.read()) if x.strip()]
+        else:
+            target_cns = [x.strip() for x in raw_fd.split(",") if x.strip()]
+        target_cns = list(dict.fromkeys(target_cns))
+        console.print(f"[bold cyan]🔄 [P0-3] 강제 상세 재수집 시작: {len(target_cns)}건[/bold cyan]")
+
+        from core.backfill_court_photos import (
+            LOCATION_TO_COURT_CODE,
+            MOBILE_PHOTOS_DIR,
+            convert_local_to_webp,
+            resolve_court_code,
+            to_api_cs_no,
+        )
+        crawler = CrawlerAgent(headless=not args.no_headless)
+        with sqlite3.connect(DB_FILE_PATH) as _conn:
+            _conn.row_factory = sqlite3.Row
+            ph = ",".join(["?"] * len(target_cns))
+            db_rows = [dict(r) for r in _conn.execute(
+                f"SELECT case_number, location, court_name, usage, appraisal, min_bid FROM auction_items WHERE case_number IN ({ph})",
+                target_cns,
+            ).fetchall()]
+
+        def _loc_first_court(loc: str, court_name: str) -> str:
+            if "인천" in (loc or ""):
+                return "B000240"
+            for kw, code in LOCATION_TO_COURT_CODE.items():
+                if kw in (loc or ""):
+                    return code
+            return resolve_court_code(court_name or "", loc or "")
+
+        extra_headers = {"Accept": "application/json", "sc-pgmid": "PGJ151F01", "sc-userid": "SYSTEM"}
+        fetch_js = f"""
+        async ([csNo, cortOfcCd]) => {{
+            const resp = await fetch('/pgj/pgj15B/selectAuctnCsSrchRslt.on', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/json; charset=UTF-8', ...{json.dumps(extra_headers)}}},
+                credentials: 'same-origin',
+                body: JSON.stringify({{dma_srchGdsDtlSrch: {{csNo, cortOfcCd, dspslGdsSeq: '1', pgmId: 'PGJ151F01'}}}})
+            }});
+            if (!resp.ok) return {{error: resp.status}};
+            return await resp.json();
+        }}
+        """
+        fetch_curst_js = f"""
+        async ([csNo, cortOfcCd]) => {{
+            const resp = await fetch('/pgj/pgj15B/selectCurstExmndc.on', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/json; charset=UTF-8', ...{json.dumps(extra_headers)}}},
+                credentials: 'same-origin',
+                body: JSON.stringify({{dma_srchCurstExmn: {{cortOfcCd, csNo, auctnInfOriginDvsCd: '2', ordTsCnt: ''}}}})
+            }});
+            if (!resp.ok) return {{error: resp.status}};
+            return await resp.json();
+        }}
+        """
+
+        ok_cnt = fail_cnt = 0
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True, args=["--disable-blink-features=AutomationControlled", "--no-sandbox"])
+            ctx = await browser.new_context(
+                user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                locale="ko-KR",
+            )
+            page = await ctx.new_page()
+            await page.goto("https://www.courtauction.go.kr/pgj/index.on?w2xPath=/pgj/ui/pgj100/PGJ151F00.xml", wait_until="networkidle", timeout=45000)
+
+            base_d = os.path.dirname(os.path.abspath(__file__))
+            os.makedirs(MOBILE_PHOTOS_DIR, exist_ok=True)
+            with sqlite3.connect(DB_FILE_PATH) as _conn:
+                for row in db_rows:
+                    cn = row["case_number"]
+                    api_cs = to_api_cs_no(cn)
+                    cort = _loc_first_court(row.get("location") or "", row.get("court_name") or "")
+                    alt_cort = resolve_court_code(row.get("court_name") or "", row.get("location") or "")
+                    cand_corts = list(dict.fromkeys([cort, alt_cort] + SEOUL_COURT_CODES[:8]))
+                    raw_detail = {}
+                    matched_cort = cort
+                    for cc in cand_corts:
+                        try:
+                            det = await page.evaluate(fetch_js, [api_cs, cc])
+                            if det and not det.get("error"):
+                                dma_t = (det.get("data") or {}).get("dma_result") or {}
+                                if dma_t.get("dspslGdsDxdyInfo") or dma_t.get("csBaseInfo"):
+                                    raw_detail = det
+                                    matched_cort = cc
+                                    break
+                        except Exception:
+                            pass
+                        await asyncio.sleep(0.25)
+
+                    ok, resp_cs = crawler._verify_detail_cs_no(raw_detail, api_cs)
+                    if not ok:
+                        console.print(f"[yellow]⚠️ [P0-3 불일치] {cn} 요청={api_cs} 응답={resp_cs} — 1회 재시도[/yellow]")
+                        await asyncio.sleep(0.8)
+                        raw_detail = await page.evaluate(fetch_js, [api_cs, matched_cort])
+                        ok, resp_cs = crawler._verify_detail_cs_no(raw_detail, api_cs)
+                        if not ok or not raw_detail:
+                            console.print(f"[red]🚨 [P0-3 폐기] {cn} 재시도 불일치({resp_cs}) — curst_checked=0 유지[/red]")
+                            _conn.execute("UPDATE auction_items SET curst_checked = 0 WHERE case_number = ?", (cn,))
+                            fail_cnt += 1
+                            continue
+
+                    if not ((raw_detail.get("data") or {}).get("dma_result") or {}):
+                        console.print(f"[yellow]⚠️ [P0-3 빈 상세] {cn} (cort={matched_cort})[/yellow]")
+                        fail_cnt += 1
+                        continue
+
+                    raw_curst = {}
+                    try:
+                        raw_curst = await page.evaluate(fetch_curst_js, [api_cs, matched_cort])
+                        if not raw_curst or raw_curst.get("error"):
+                            raw_curst = {}
+                    except Exception:
+                        raw_curst = {}
+
+                    dinfo = crawler._parse_detail_json(raw_detail, raw_curst=raw_curst, expected_cs_no=api_cs)
+                    webp_photos = []
+                    for p_rel in (dinfo.get("photos") or []):
+                        if p_rel.startswith("/photos/") and p_rel.endswith(".jpg"):
+                            fname = os.path.basename(p_rel)
+                            src_jpg = os.path.join(base_d, "attachments", "photos", fname)
+                            webp_name = fname[:-4] + ".webp"
+                            dest_webp = os.path.join(MOBILE_PHOTOS_DIR, webp_name)
+                            if os.path.exists(src_jpg) and convert_local_to_webp(src_jpg, dest_webp):
+                                webp_photos.append(f"/photos/{webp_name}")
+                            else:
+                                webp_photos.append(p_rel)
+                        else:
+                            webp_photos.append(p_rel)
+                    p_url = webp_photos[0] if webp_photos else ""
+                    new_usage = dinfo.get("usage") or row.get("usage") or ""
+                    new_min_bid = dinfo.get("min_bid") or row.get("min_bid") or 0
+                    new_prev = dinfo.get("prev_min_bid") or new_min_bid
+
+                    _conn.execute("""
+                        UPDATE auction_items SET
+                            area_m2 = ?, area_pyeong = ?, floor = ?,
+                            legal_div_no = ?, addr_sgg = ?, addr_emd = ?,
+                            court_name = ?, usage = ?,
+                            remarks = ?, special_rights = ?, rights_list = ?,
+                            photo_url = ?, photos = ?,
+                            prev_min_bid = ?, failed_count = ?, min_bid = ?, auction_date = ?,
+                            bid_history_json = ?, court_usg_cd = ?,
+                            curst_checked = ?, curst_summary = ?,
+                            tenant_registration_date = ?, tenant_deposit = ?, is_payout_requested = ?,
+                            last_updated = datetime('now', 'localtime')
+                        WHERE case_number = ?
+                    """, (
+                        float(dinfo.get("area_m2") or 0),
+                        float(dinfo.get("area_pyeong") or 0),
+                        int(dinfo.get("floor") or 0),
+                        dinfo.get("legal_div_no") or "",
+                        dinfo.get("addr_sgg") or "",
+                        dinfo.get("addr_emd") or "",
+                        dinfo.get("court_name") or row.get("court_name") or "",
+                        new_usage,
+                        dinfo.get("remarks") or "",
+                        json.dumps(dinfo.get("special_rights") or [], ensure_ascii=False),
+                        json.dumps(dinfo.get("rights_list") or [], ensure_ascii=False),
+                        p_url,
+                        json.dumps(webp_photos, ensure_ascii=False),
+                        int(new_prev),
+                        int(dinfo.get("failed_count") or 0),
+                        int(new_min_bid),
+                        dinfo.get("auction_date") or "",
+                        dinfo.get("bid_history_json") or "[]",
+                        dinfo.get("court_usg_cd") or "",
+                        int(dinfo.get("curst_checked") or 0),
+                        dinfo.get("curst_summary") or "",
+                        dinfo.get("tenant_registration_date") or "미상",
+                        int(dinfo.get("tenant_deposit") or 0),
+                        1 if dinfo.get("is_payout_requested") else 0,
+                        cn,
+                    ))
+                    ok_cnt += 1
+                    console.print(f"[green]✅ [P0-3] {cn} 재수집 완료 (sgg={dinfo.get('addr_sgg')}, photos={len(webp_photos)})[/green]")
+                    await asyncio.sleep(0.35)
+                _conn.commit()
+            await browser.close()
+        console.print(f"[bold green]🎉 [P0-3] 완료: 성공 {ok_cnt}건 / 실패 {fail_cnt}건[/bold green]")
+        return
 
     # ── DB 전체 재분석 모드 ──────────────────────────────────────────────────
     if args.reanalyze_db:
