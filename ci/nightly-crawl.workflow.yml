@@ -104,9 +104,10 @@ jobs:
           PY
 
           # 크롤링이 사실상 전부 실패하면(차단·구조 변경 등) 조용히 넘어가지 않고 실패로 표시
-          OK_COUNT="$(grep -cE '^\[[^]]+\] [0-9]{2}:[0-9]{2}:[0-9]{2} 완료' "$LOG" 2>/dev/null || echo 0)"
+          OK_COUNT="$(grep -cE '^\[[^]]+\] [0-9]{2}:[0-9]{2}:[0-9]{2} 완료' "$LOG" 2>/dev/null || true)"
+          OK_COUNT="${OK_COUNT:-0}"
           echo "- 성공 단계: ${OK_COUNT}개" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${OK_COUNT:-0}" -lt 3 ]; then
+          if [ "$OK_COUNT" -lt 3 ]; then
             echo "::error::크롤링 성공 단계가 ${OK_COUNT}개뿐입니다. 사이트 차단·코드 변경 여부를 확인하세요."
             exit 1
           fi

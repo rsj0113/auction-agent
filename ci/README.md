@@ -34,3 +34,12 @@ Pickle의 GitHub 연결(GitHub App)은 **워크플로 파일(`.github/workflows/
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Supabase 피드 동기화(현재 미연결) | 동기화 단계만 건너뜀 |
 
 Secret이 하나도 없어도 경매 크롤링·피드 갱신·배포는 정상 동작한다.
+
+## 처음 실행할 때 확인할 것
+
+- **워크플로 권한**: 저장소 → Settings → Actions → General → *Workflow permissions*가
+  **Read and write permissions**인지 확인. Read-only면 피드 커밋·푸시 단계가 403으로 실패한다.
+- **첫 실행 결과**: Actions 실행 화면 요약(Step summary)에 피드 생성시각·매물 수·성공 단계 수가 남는다.
+  로그는 `crawl-log-<run_id>` 아티팩트(14일 보관)로도 받을 수 있다.
+- **크롤링이 막힐 때**: 성공 단계가 3개 미만이면 워크플로가 실패로 표시된다.
+  법원 사이트가 러너 IP를 막는 경우가 대표적이며, 그때는 로그의 `[경고][단계]` 줄을 보면 어느 단계인지 알 수 있다.
