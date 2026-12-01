@@ -49,10 +49,14 @@ LOG_DIR="$SCRIPT_DIR/logs"
 LOG="$LOG_DIR/crawl_nightly.log"
 mkdir -p "$LOG_DIR"
 
-# CI 러너에서는 단계 출력을 Actions 로그로도 흘린다 (실패 원인 추적용)
-if [[ "$CI_MODE" == "1" ]]; then
-    exec > >(tee -a "$LOG") 2>&1
-fi
+# 상태 메시지: 로컬은 로그 파일에만, CI는 Actions 로그에도 같이 남긴다
+log() {
+    if [[ "$CI_MODE" == "1" ]]; then
+        echo "$*" | tee -a "$LOG"
+    else
+        echo "$*" >> "$LOG"
+    fi
+}
 
 # 로그 20MB 초과 시 최근 5,000줄만 안전 보존 (디스크 폭증 방지)
 if [[ -f "$LOG" ]]; then
@@ -67,7 +71,7 @@ LOCKFILE="/tmp/auction_crawl_nightly.lock"
 if [[ -f "$LOCKFILE" ]]; then
     OLD_PID="$(cat "$LOCKFILE" 2>/dev/null || true)"
     if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
-        echo "=== $(date '+%Y-%m-%d %H:%M:%S') 이미 크롤링이 실행 중입니다 (PID: $OLD_PID). 종료합니다. ===" >> "$LOG"
+        log "=== $(date '+%Y-%m-%d %H:%M:%S') 이미 크롤링이 실행 중입니다 (PID: $OLD_PID). 종료합니다. ==="
         exit 0
     fi
 fi
@@ -104,18 +108,24 @@ run_step() {
     # 예산 초과 시 피드 생성 전 크롤링 단계만 건너뛴다 (피드·커밋은 반드시 수행)
     if [[ "$EXHAUSTED" == "1" && "$EXPORT_PHASE" == "0" ]]; then
         SKIP_STEPS=$((SKIP_STEPS + 1))
-        echo "[건너뜀][$label] $(date '+%H:%M:%S') 실행 예산(${MAX_RUNTIME}s) 초과 — 남은 크롤링 단계 생략" >> "$LOG"
+        log "[건너뜀][$label] $(date '+%H:%M:%S') 실행 예산(${MAX_RUNTIME}s) 초과 — 남은 크롤링 단계 생략"
         return 0
     fi
 
-    echo "[$label] $(date '+%H:%M:%S') 시작" >> "$LOG"
-    if ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$@" >> "$LOG" 2>&1; then
-        OK_STEPS=$((OK_STEPS + 1))
-        echo "[$label] $(date '+%H:%M:%S') 완료" >> "$LOG"
+    log "[$label] $(date '+%H:%M:%S') 시작"
+    local rc=0
+    if [[ "$CI_MODE" == "1" ]]; then
+        # tee: 러너 콘솔과 로그 파일에 동시에 남겨 실패 원인을 바로 볼 수 있게 한다
+        ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$@" 2>&1 | tee -a "$LOG" || rc=$?
     else
-        local rc=$?
+        ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$@"  2>&1 || rc=$?
+    fi
+    if [[ "$rc" -eq 0 ]]; then
+        OK_STEPS=$((OK_STEPS + 1))
+        log "[$label] $(date '+%H:%M:%S') 완료"
+    else
         FAIL_STEPS+=("$label(rc=$rc)")
-        echo "[경고][$label] $(date '+%H:%M:%S') 실패(rc=$rc) — 다음 단계 계속 진행" >> "$LOG"
+        log "[경고][$label] $(date '+%H:%M:%S') 실패(rc=$rc) — 다음 단계 계속 진행"
     fi
 
     if [[ "$MAX_RUNTIME" -gt 0 ]]; then
@@ -126,11 +136,11 @@ run_step() {
     fi
 }
 
-echo "=== $(date '+%Y-%m-%d %H:%M:%S') 맞춤형 정기 크롤링 시작 (mode=$MODE) ===" >> "$LOG"
+log "=== $(date '+%Y-%m-%d %H:%M:%S') 맞춤형 정기 크롤링 시작 (mode=$MODE) ==="
 
 # 사전 DB 존재 가드
 if [[ ! -f "$SCRIPT_DIR/auction_db.sqlite" ]]; then
-    echo "[치명] auction_db.sqlite 없음 — 크롤링 중단" >> "$LOG"
+    log "[치명] auction_db.sqlite 없음 — 크롤링 중단"
     exit 1
 fi
 
@@ -160,7 +170,7 @@ if [[ -n "${DATA_GO_KR_KEY:-}" ]]; then
     run_step "온비드 공매" "$PYTHON" core/onbid_api_scraper.py --pages 5
 else
     SKIP_STEPS=$((SKIP_STEPS + 1))
-    echo "[건너뜀][온비드 공매] $(date '+%H:%M:%S') DATA_GO_KR_KEY 미설정 — 기존 DB 공매 데이터 유지" >> "$LOG"
+    log "[건너뜀][온비드 공매] $(date '+%H:%M:%S') DATA_GO_KR_KEY 미설정 — 기존 DB 공매 데이터 유지"
 fi
 
 # 시세 매칭 · 낙찰 결과 · 만료 정리 · 법원 사진 백필
@@ -169,7 +179,7 @@ if [[ -n "${DATA_GO_KR_KEY:-}" ]]; then
     run_step "낙찰결과-온비드" "$PYTHON" core/onbid_results.py --days 7
 else
     SKIP_STEPS=$((SKIP_STEPS + 1))
-    echo "[건너뜀][낙찰결과-온비드] $(date '+%H:%M:%S') DATA_GO_KR_KEY 미설정" >> "$LOG"
+    log "[건너뜀][낙찰결과-온비드] $(date '+%H:%M:%S') DATA_GO_KR_KEY 미설정"
 fi
 run_step "낙찰결과-대법원" "$PYTHON" core/court_results_scraper.py --courts "서울중앙지방법원,성남지원,수원지방법원,인천지방법원,고양지원,안양지원,부천지원" --max-pages 2
 run_step "DB 만료정리" "$PYTHON" cleanup_db.py --days 30
@@ -187,19 +197,22 @@ try:
     print(cnt if cnt >= 1000 else 0)
 except Exception:
     print(0)
-" 2>/dev/null || echo 0)"
+" 2>/dev/null | tail -n 1 | tr -cd '0-9' || echo 0)"
 
+# 다른 출력이 섞여도 마지막 줄의 숫자만 취한다 (빈 값이면 0)
+FEED_VALID="${FEED_VALID:-0}"
+[[ "$FEED_VALID" =~ ^[0-9]+$ ]] || FEED_VALID=0
 if [[ "$FEED_VALID" -lt 1000 ]]; then
-    echo "[가드 중단] feed_index.json 검증 실패(건수=$FEED_VALID < 1000) — 커밋/배포를 안전 스킵합니다." >> "$LOG"
+    log "[가드 중단] feed_index.json 검증 실패(건수=$FEED_VALID < 1000) — 커밋/배포를 안전 스킵합니다."
     exit 1
 fi
-echo "[가드 통과] feed_index.json 정상 확인 ($FEED_VALID건)" >> "$LOG"
+log "[가드 통과] feed_index.json 정상 확인 ($FEED_VALID건)"
 
 if [[ -n "${SUPABASE_URL:-}" && -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]]; then
     run_step "Supabase 동기화" "$PYTHON" core/supabase_sync.py
 else
     SKIP_STEPS=$((SKIP_STEPS + 1))
-    echo "[건너뜀][Supabase 동기화] $(date '+%H:%M:%S') SUPABASE_URL/SERVICE_ROLE_KEY 미설정" >> "$LOG"
+    log "[건너뜀][Supabase 동기화] $(date '+%H:%M:%S') SUPABASE_URL/SERVICE_ROLE_KEY 미설정"
 fi
 
 # 4. 변경분 커밋·푸시 (easy-auction-web Git 자동빌드 rootDirectory=mobile, Node 22.x 연동)
@@ -208,7 +221,7 @@ fi
 #    (GitHub Actions 봇 토큰 푸시는 워크플로를 재트리거하지 않으므로 순환 실행 위험은 없다.)
 FEED_CHANGED="$(git status --porcelain mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ || true)"
 if [[ -n "$FEED_CHANGED" ]]; then
-    echo "[Git] $(date '+%H:%M:%S') 모바일 피드·사진 변경 감지 → 커밋 및 푸시" >> "$LOG"
+    log "[Git] $(date '+%H:%M:%S') 모바일 피드·사진 변경 감지 → 커밋 및 푸시"
     if [[ "$CI_MODE" == "1" ]]; then
         git config user.name "${GIT_AUTHOR_NAME:-github-actions[bot]}" >> "$LOG" 2>&1
         git config user.email "${GIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}" >> "$LOG" 2>&1
@@ -219,7 +232,7 @@ if [[ -n "$FEED_CHANGED" ]]; then
     if [[ "$CI_MODE" == "1" ]]; then
         # 실행 중 맥북(또는 이전 실행)이 먼저 푸시했을 수 있으므로 리베이스 후 재시도
         git pull --rebase origin main >> "$LOG" 2>&1 || {
-            echo "[경고] git pull --rebase 실패 — 이번 변경분은 다음 실행에서 재생성됩니다." >> "$LOG"
+            log "[경고] git pull --rebase 실패 — 이번 변경분은 다음 실행에서 재생성됩니다."
             git rebase --abort >> "$LOG" 2>&1 || true
         }
     fi
@@ -230,16 +243,18 @@ if [[ -n "$FEED_CHANGED" ]]; then
             PUSHED=1
             break
         fi
-        echo "[경고] git push 실패 (시도 $attempt/3) → 5초 후 재시도" >> "$LOG"
+        log "[경고] git push 실패 (시도 $attempt/3) → 5초 후 재시도"
         sleep 5
-        [[ "$CI_MODE" == "1" ]] && { git pull --rebase origin main >> "$LOG" 2>&1 || git rebase --abort >> "$LOG" 2>&1 || true; }
+        if [[ "$CI_MODE" == "1" ]]; then
+            git pull --rebase origin main >> "$LOG" 2>&1 || git rebase --abort >> "$LOG" 2>&1 || true
+        fi
     done
     if [[ "$PUSHED" != "1" ]]; then
         FAIL_STEPS+=("git-push")
-        echo "[경고] git push 실패 (로컬 커밋 유지)" >> "$LOG"
+        log "[경고] git push 실패 (로컬 커밋 유지)"
     fi
 else
-    echo "[Git] $(date '+%H:%M:%S') 모바일 피드 변경분 없음 (커밋 스킵)" >> "$LOG"
+    log "[Git] $(date '+%H:%M:%S') 모바일 피드 변경분 없음 (커밋 스킵)"
 fi
 
 # --force 수동 실행이거나 git push 실패 시 CLI 폴백 배포 (--archive=tgz)
@@ -253,4 +268,4 @@ if [[ "$MODE" == "force" ]]; then
     run_step "Vercel 프로덕션 배포" bash -c "cd '$SCRIPT_DIR/mobile' && npx vercel --prod --yes --archive=tgz"
 fi
 
-echo "=== $(date '+%Y-%m-%d %H:%M:%S') 완료 (성공 ${OK_STEPS}단계 / 건너뜀 ${SKIP_STEPS}단계 / 경고 ${#FAIL_STEPS[@]}단계: ${FAIL_STEPS[*]:-없음}) ===" >> "$LOG"
+log "=== $(date '+%Y-%m-%d %H:%M:%S') 완료 (성공 ${OK_STEPS}단계 / 건너뜀 ${SKIP_STEPS}단계 / 경고 ${#FAIL_STEPS[@]}단계: ${FAIL_STEPS[*]:-없음}) ==="
