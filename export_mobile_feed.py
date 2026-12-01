@@ -210,18 +210,34 @@ def format_krw_short(val: int) -> str:
     return f"{man:,}만"
 
 
+_SIGUNGU_TO_SIDO = {
+    "수원시": "경기", "성남시": "경기", "용인시": "경기", "안양시": "경기", "안산시": "경기",
+    "고양시": "경기", "부천시": "경기", "평택시": "경기", "화성시": "경기", "남양주시": "경기",
+    "의정부시": "경기", "시흥시": "경기", "파주시": "경기", "김포시": "경기", "광명시": "경기",
+    "광주시": "경기", "군포시": "경기", "이천시": "경기", "오산시": "경기", "하남시": "경기",
+    "양주시": "경기", "구리시": "경기", "안성시": "경기", "포천시": "경기", "의왕시": "경기",
+    "여주시": "경기", "동두천시": "경기", "과천시": "경기", "양평군": "경기", "가평군": "경기", "연천군": "경기",
+    "강화군": "인천", "옹진군": "인천",
+    "포항시": "경북", "경주시": "경북", "구미시": "경북", "김천시": "경북", "안동시": "경북",
+    "서산시": "충남", "천안시": "충남", "아산시": "충남",
+    "전주시": "전북", "군산시": "전북", "익산시": "전북",
+    "영월군": "강원", "춘천시": "강원", "원주시": "강원", "강릉시": "강원",
+    "달성군": "대구",
+}
+
+
 def _clean_location_for_region(location: str) -> str:
-    """사용본거지 접두사, 대괄호 부가설명, 중복 시/도·시/군/구(서해구/서구 등)를 정리한다."""
+    """사용본거지/소재지/선적항/광구소재지 접두사, 대괄호 부가설명, 중복 시/도·시/군/구(서해구/서구 등)를 정리한다."""
     loc = (location or "").strip()
-    loc = re.sub(r"^사용본거지\s*:\s*", "", loc).strip()
+    loc = re.sub(r"^(?:사용본거지|소재지|선적항|광구소재지)\s*:\s*", "", loc).strip()
     loc = re.sub(r"\[[^\]]*\]", " ", loc)
-    # '인천광역시 서해구 왕길동 인천광역시 서구 왕길동 ...' 같은 중복 주소 앞부분 정리
+    # '인천광역시 서해구 왕길동 인천광역시 서구 왕길동 ...' 같은 중복 주소 정리 (앞 주소 시/구 유지)
     m_dup = re.match(
-        r"^(?:인천광역시|인천|서울특별시|서울|경기도|경기)\s+\S+\s+\S+\s+((?:인천광역시|인천|서울특별시|서울|경기도|경기)\s+.+)$",
+        r"^((?:인천광역시|인천|서울특별시|서울|경기도|경기)\s+\S+\s+\S+)\s+(?:인천광역시|인천|서울특별시|서울|경기도|경기)\s+\S+\s+\S+\s+(.+)$",
         loc,
     )
     if m_dup:
-        loc = m_dup.group(1).strip()
+        loc = f"{m_dup.group(1)} {m_dup.group(2)}".strip()
     return re.sub(r"\s+", " ", loc).strip()
 
 
@@ -231,14 +247,13 @@ def build_full_region_label(location: str, sgg: str, emd: str) -> str:
     시/도 + 시/군/구 + 동/읍/면이 명확히 보이도록 정규화.
     """
     raw_loc = (location or "").strip()
-    is_use_bon = raw_loc.startswith("사용본거지")
+    is_use_bon = raw_loc.startswith(("사용본거지", "소재지", "선적항", "광구소재지"))
     loc = _clean_location_for_region(raw_loc)
     sgg_c = (sgg or "").strip()
     emd_c = (emd or "").strip()
 
     if sgg_c in (":", "-", "미상"):
         sgg_c = ""
-    # 도로명('왕십리로 407', '신림로17길 81-7', '송양로')이나 건물 동('1동')은 emd에서 제외
     if emd_c and (
         "," in emd_c
         or re.search(r"(?:로|길)\s*\d*", emd_c)
@@ -250,9 +265,12 @@ def build_full_region_label(location: str, sgg: str, emd: str) -> str:
         "서울특별시": "서울", "서울시": "서울", "서울": "서울",
         "경기도": "경기", "경기": "경기",
         "인천광역시": "인천", "인천시": "인천", "인천": "인천",
-        "부산광역시": "부산", "대구광역시": "대구", "대전광역시": "대전",
-        "광주광역시": "광주", "울산광역시": "울산", "세종특별자치시": "세종",
-        "강원특별자치도": "강원", "강원도": "강원",
+        "부산광역시": "부산", "대구광역시": "대구", "대구": "대구",
+        "대전광역시": "대전", "대전": "대전",
+        "광주광역시": "광주", "광주": "광주",
+        "울산광역시": "울산", "울산": "울산",
+        "세종특별자치시": "세종", "세종": "세종",
+        "강원특별자치도": "강원", "강원도": "강원", "강원": "강원",
         "충청북도": "충북", "충청남도": "충남",
         "전북특별자치도": "전북", "전라북도": "전북", "전라남도": "전남",
         "경상북도": "경북", "경상남도": "경남", "제주특별자치도": "제주",
@@ -260,6 +278,7 @@ def build_full_region_label(location: str, sgg: str, emd: str) -> str:
 
     tokens = loc.split()
     sido = ""
+    sgg_start = 1
     if tokens:
         sido = sido_map.get(tokens[0], "")
         if not sido:
@@ -267,17 +286,25 @@ def build_full_region_label(location: str, sgg: str, emd: str) -> str:
                 if loc.startswith(full_k):
                     sido = short_v
                     break
+        if not sido and tokens[0] in _SIGUNGU_TO_SIDO:
+            sido = _SIGUNGU_TO_SIDO[tokens[0]]
+            sgg_start = 0
 
-    # location에서 명시적 구/군 추출 (예: '수원시 권선구', '용인시 기흥구', '강남구')
+    # location에서 명시적 구/군 추출
     loc_sgg = ""
-    if len(tokens) >= 2 and sido:
-        cand1 = tokens[1]
-        if len(tokens) >= 3 and tokens[2].endswith("구") and not cand1.endswith("구"):
-            loc_sgg = f"{cand1} {tokens[2]}"
+    if sido and len(tokens) > sgg_start:
+        cand1 = tokens[sgg_start]
+        if len(tokens) > sgg_start + 1 and tokens[sgg_start + 1].endswith("구") and not cand1.endswith("구"):
+            loc_sgg = f"{cand1} {tokens[sgg_start + 1]}"
+            emd_start = sgg_start + 2
         elif cand1.endswith(("시", "군", "구")):
             loc_sgg = cand1
+            emd_start = sgg_start + 1
+        else:
+            emd_start = sgg_start + 1
+    else:
+        emd_start = 2
 
-    # sgg가 비어있거나 location의 명시적 구/군과 충돌하면(서구/서해구/검단구 제외) location 우선
     if not sgg_c and loc_sgg:
         sgg_c = loc_sgg
     elif sgg_c and loc_sgg:
@@ -286,17 +313,19 @@ def build_full_region_label(location: str, sgg: str, emd: str) -> str:
         reorg_ok = {"서구", "서해구", "검단구"}
         if sgg_last != loc_last and not (sgg_last in reorg_ok and loc_last in reorg_ok):
             sgg_c = loc_sgg
-            # 구/군이 바뀌었으면 기존 emd도 폐기하고 location에서 재추출
             emd_c = ""
 
-    # emd가 비어있으면 괄호 내 법정동(건물 '1동' 제외) 또는 토큰에서 보완
+    # 읍/면 + 리 조합 지원 (예: 와부읍 덕소리, 구지면 화산리)
+    eup_myeon = ""
+    if len(tokens) > emd_start and re.match(r"^[가-힣]+(?:읍|면)$", tokens[emd_start]):
+        eup_myeon = tokens[emd_start]
+
     if not emd_c:
         m_paren = re.search(r"\(([가-힣]+[동읍면리가])(?:\s*,|\))", loc)
         if m_paren and not re.match(r"^(?:\d+동|오피스텔동)$", m_paren.group(1)):
             emd_c = m_paren.group(1)
         else:
-            start_idx = 3 if (len(tokens) >= 3 and tokens[2].endswith("구")) else 2
-            for tk in tokens[start_idx : start_idx + 3]:
+            for tk in tokens[emd_start : emd_start + 3]:
                 if re.match(r"^[가-힣0-9]+(동|읍|면|리|가)$", tk) and not re.match(r"^\d+동$", tk):
                     emd_c = tk
                     break
@@ -308,6 +337,8 @@ def build_full_region_label(location: str, sgg: str, emd: str) -> str:
         sgg_clean = re.sub(r"^(서울특별시|경기도|인천광역시|서울|경기|인천)\s*", "", sgg_c).strip()
         if sgg_clean and sgg_clean not in parts:
             parts.append(sgg_clean)
+    if eup_myeon and eup_myeon not in " ".join(parts) and eup_myeon != emd_c:
+        parts.append(eup_myeon)
     if emd_c and emd_c not in " ".join(parts):
         parts.append(emd_c)
 
@@ -1827,6 +1858,11 @@ def load_onbid_feed_items(
             addr_full = (row.get("addr_full") or "").strip()
             location = cltr_nm if (addr_sgg and addr_sgg in cltr_nm) else (f"{addr_sido} {addr_sgg} {addr_emd} {cltr_nm}".strip() or addr_full)
             location = re.sub(r"\s+", " ", location).strip()
+            location = re.sub(
+                r"^((?:인천광역시|인천|서울특별시|서울|경기도|경기)\s+\S+\s+\S+)\s+(?:인천광역시|인천|서울특별시|서울|경기도|경기)\s+\S+\s+\S+\s+",
+                r"\1 ",
+                location,
+            ).strip()
 
             loc_key = normalize_location_key(location)
             if loc_key and loc_key in seen_nm:
