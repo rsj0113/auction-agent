@@ -671,7 +671,7 @@ export default function FeedScreen() {
             )}
           </View>
           <View style={styles.dDayContainer}>
-            <Text style={styles.dDayText}>{formatDDayLabel(item.d_day)}</Text>
+            <Text style={styles.dDayText}>{formatDDayLabel(item.d_day, item.auction_date)}</Text>
           </View>
           <TouchableOpacity
             style={styles.favButton}

@@ -1,23 +1,58 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 1. 시간 가드: crontab이 매시 정각(0 * * * *) 호출하더라도 새벽 3시(03시)에만 실행 (--force 인자 시 예외)
+# ============================================================================
+# 이지경매 야간 정기 크롤링 파이프라인
+#
+#   bash crawl_nightly.sh            # 맥북 crontab(매시 정각)용 — 03시에만 실행
+#   bash crawl_nightly.sh --force    # 지금 즉시 실행 + Vercel CLI 폴백 배포
+#   bash crawl_nightly.sh --ci       # GitHub Actions용 — 즉시 실행, Vercel CLI 배포 생략
+#
+# 공통: 수도권 크롤링 → 모바일 피드 재생성 → 무결성 가드 → 변경분 커밋·푸시
+#       (푸시되면 Vercel `easy-auction-web` Git 연동이 자동 재배포)
+#
+# CI 환경변수(선택):
+#   AUCTION_PYTHON        python 실행 경로 (기본: 맥북 pyenv 3.11)
+#   AUCTION_FAST_RULE     1이면 AI 분석 생략(--fast-rule, API 키 없는 러너용)
+#   AUCTION_STEP_TIMEOUT  단계별 제한 시간(초, 0=무제한)
+#   AUCTION_MAX_RUNTIME   크롤링 전체 예산(초, 0=무제한) — 초과 시 남은 크롤링 단계를
+#                         건너뛰고 피드 생성·커밋까지는 반드시 수행
+# ============================================================================
+
+MODE="nightly"
+for arg in "$@"; do
+    case "$arg" in
+        --force) MODE="force" ;;
+        --ci) MODE="ci" ;;
+        *) echo "알 수 없는 인자: $arg (사용법: --force | --ci)" >&2 ;;
+    esac
+done
+
+CI_MODE=0
+[[ "$MODE" == "ci" ]] && CI_MODE=1
+
+# 1. 시간 가드: crontab이 매시 정각(0 * * * *) 호출하더라도 새벽 3시(03시)에만 실행
 CURRENT_HOUR="$(date '+%H')"
-if [[ "${1:-}" != "--force" && "$CURRENT_HOUR" != "03" ]]; then
+if [[ "$MODE" == "nightly" && "$CURRENT_HOUR" != "03" ]]; then
     exit 0
 fi
 
-# macOS 절전 방지 가드: caffeinate로 감싸서 크롤링 도중 절전 진입 방지
-if [[ -z "${CAFFEINATED:-}" ]] && command -v caffeinate >/dev/null 2>&1; then
+# macOS 절전 방지 가드: caffeinate로 감싸서 크롤링 도중 절전 진입 방지 (로컬 전용)
+if [[ "$CI_MODE" == "0" && -z "${CAFFEINATED:-}" ]] && command -v caffeinate >/dev/null 2>&1; then
     export CAFFEINATED=1
     exec caffeinate -i "$0" "$@"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PYTHON="/Users/seonjin/.pyenv/versions/3.11.14/bin/python3"
+PYTHON="${AUCTION_PYTHON:-/Users/seonjin/.pyenv/versions/3.11.14/bin/python3}"
 LOG_DIR="$SCRIPT_DIR/logs"
 LOG="$LOG_DIR/crawl_nightly.log"
 mkdir -p "$LOG_DIR"
+
+# CI 러너에서는 단계 출력을 Actions 로그로도 흘린다 (실패 원인 추적용)
+if [[ "$CI_MODE" == "1" ]]; then
+    exec > >(tee -a "$LOG") 2>&1
+fi
 
 # 로그 20MB 초과 시 최근 5,000줄만 안전 보존 (디스크 폭증 방지)
 if [[ -f "$LOG" ]]; then
@@ -41,14 +76,40 @@ trap 'rm -f "$LOCKFILE"' EXIT
 
 cd "$SCRIPT_DIR"
 
+# 3. 실행 예산 · 단계 타임아웃 설정 (CI 전용)
+START_EPOCH="$(date '+%s')"
+STEP_TIMEOUT="${AUCTION_STEP_TIMEOUT:-0}"
+MAX_RUNTIME="${AUCTION_MAX_RUNTIME:-0}"
+TIMEOUT_CMD=()
+if [[ "$STEP_TIMEOUT" -gt 0 ]] && command -v timeout >/dev/null 2>&1; then
+    TIMEOUT_CMD=(timeout "$STEP_TIMEOUT")
+fi
+EXHAUSTED=0
+EXPORT_PHASE=0
+
+# AI 분석 여부: 키가 없는 러너에서는 규칙 엔진으로 대체
+AI_ARGS=()
+if [[ "${AUCTION_FAST_RULE:-0}" == "1" ]]; then
+    AI_ARGS=(--fast-rule)
+fi
+
 OK_STEPS=0
+SKIP_STEPS=0
 FAIL_STEPS=()
 
 run_step() {
     local label="$1"
     shift
+
+    # 예산 초과 시 피드 생성 전 크롤링 단계만 건너뛴다 (피드·커밋은 반드시 수행)
+    if [[ "$EXHAUSTED" == "1" && "$EXPORT_PHASE" == "0" ]]; then
+        SKIP_STEPS=$((SKIP_STEPS + 1))
+        echo "[건너뜀][$label] $(date '+%H:%M:%S') 실행 예산(${MAX_RUNTIME}s) 초과 — 남은 크롤링 단계 생략" >> "$LOG"
+        return 0
+    fi
+
     echo "[$label] $(date '+%H:%M:%S') 시작" >> "$LOG"
-    if "$@" >> "$LOG" 2>&1; then
+    if ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$@" >> "$LOG" 2>&1; then
         OK_STEPS=$((OK_STEPS + 1))
         echo "[$label] $(date '+%H:%M:%S') 완료" >> "$LOG"
     else
@@ -56,9 +117,16 @@ run_step() {
         FAIL_STEPS+=("$label(rc=$rc)")
         echo "[경고][$label] $(date '+%H:%M:%S') 실패(rc=$rc) — 다음 단계 계속 진행" >> "$LOG"
     fi
+
+    if [[ "$MAX_RUNTIME" -gt 0 ]]; then
+        local elapsed=$(( $(date '+%s') - START_EPOCH ))
+        if [[ "$elapsed" -ge "$MAX_RUNTIME" ]]; then
+            EXHAUSTED=1
+        fi
+    fi
 }
 
-echo "=== $(date '+%Y-%m-%d %H:%M:%S') 맞춤형 정기 크롤링 시작 ===" >> "$LOG"
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') 맞춤형 정기 크롤링 시작 (mode=$MODE) ===" >> "$LOG"
 
 # 사전 DB 존재 가드
 if [[ ! -f "$SCRIPT_DIR/auction_db.sqlite" ]]; then
@@ -72,13 +140,13 @@ run_step "수도권 전수 스캔" "$PYTHON" core/fast_metro_scanner.py --scope 
 # 일반 매물: 수도권(서울·경기·인천) 종류별(아파트:0201, 오피스텔:0205, 다세대/빌라:0204) 각 법원당 최대 150개씩 수집
 for region in "서울" "경기" "인천"; do
     for ptype in "0201" "0205" "0204"; do
-        run_step "$region-$ptype" "$PYTHON" auto_crawling.py --region "$region" --property-type "$ptype" --max-items 150
+        run_step "$region-$ptype" "$PYTHON" auto_crawling.py --region "$region" --property-type "$ptype" --max-items 150 "${AI_ARGS[@]+"${AI_ARGS[@]}"}"
     done
 done
 
 # 상가(0203): 수도권(서울·경기·인천) 법원당 최대 200개씩 수집
 for region in "서울" "경기" "인천"; do
-    run_step "$region-0203" "$PYTHON" auto_crawling.py --region "$region" --property-type "0203" --max-items 200
+    run_step "$region-0203" "$PYTHON" auto_crawling.py --region "$region" --property-type "0203" --max-items 200 "${AI_ARGS[@]+"${AI_ARGS[@]}"}"
 done
 
 # 네이버 부동산 상가 실매물(D02/D04) 정기 수집
@@ -87,17 +155,28 @@ run_step "네이버 상가" "$PYTHON" -c "from naver_land_scraper import run; ru
 # 네이버 부동산 전월세 시세 보강
 run_step "전월세 보강" "$PYTHON" core/naver_rent_enricher.py --districts 35 --pages 2
 
-# 온비드(KAMCO) 공매 OpenAPI 정기 수집
-run_step "온비드 공매" "$PYTHON" core/onbid_api_scraper.py --pages 5
+# 온비드(KAMCO) 공매 OpenAPI 정기 수집 (DATA_GO_KR_KEY 필요 — 없으면 건너뜀)
+if [[ -n "${DATA_GO_KR_KEY:-}" ]]; then
+    run_step "온비드 공매" "$PYTHON" core/onbid_api_scraper.py --pages 5
+else
+    SKIP_STEPS=$((SKIP_STEPS + 1))
+    echo "[건너뜀][온비드 공매] $(date '+%H:%M:%S') DATA_GO_KR_KEY 미설정 — 기존 DB 공매 데이터 유지" >> "$LOG"
+fi
 
 # 시세 매칭 · 낙찰 결과 · 만료 정리 · 법원 사진 백필
 run_step "시세 매칭" "$PYTHON" core/market_matcher.py
-run_step "낙찰결과-온비드" "$PYTHON" core/onbid_results.py --days 7
+if [[ -n "${DATA_GO_KR_KEY:-}" ]]; then
+    run_step "낙찰결과-온비드" "$PYTHON" core/onbid_results.py --days 7
+else
+    SKIP_STEPS=$((SKIP_STEPS + 1))
+    echo "[건너뜀][낙찰결과-온비드] $(date '+%H:%M:%S') DATA_GO_KR_KEY 미설정" >> "$LOG"
+fi
 run_step "낙찰결과-대법원" "$PYTHON" core/court_results_scraper.py --courts "서울중앙지방법원,성남지원,수원지방법원,인천지방법원,고양지원,안양지원,부천지원" --max-pages 2
 run_step "DB 만료정리" "$PYTHON" cleanup_db.py --days 30
 run_step "법원 사진 백필" "$PYTHON" core/backfill_court_photos.py --crawl-limit 250 --concurrency 5
 
 # 3. 모바일 앱·웹 분리 피드 재생성 + 무결성 가드(최소 1,000건 이상 검증)
+EXPORT_PHASE=1
 run_step "모바일 피드 생성" "$PYTHON" export_mobile_feed.py
 
 FEED_VALID="$("$PYTHON" -c "
@@ -116,15 +195,46 @@ if [[ "$FEED_VALID" -lt 1000 ]]; then
 fi
 echo "[가드 통과] feed_index.json 정상 확인 ($FEED_VALID건)" >> "$LOG"
 
-run_step "Supabase 동기화" "$PYTHON" core/supabase_sync.py
+if [[ -n "${SUPABASE_URL:-}" && -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]]; then
+    run_step "Supabase 동기화" "$PYTHON" core/supabase_sync.py
+else
+    SKIP_STEPS=$((SKIP_STEPS + 1))
+    echo "[건너뜀][Supabase 동기화] $(date '+%H:%M:%S') SUPABASE_URL/SERVICE_ROLE_KEY 미설정" >> "$LOG"
+fi
 
 # 4. 변경분 커밋·푸시 (easy-auction-web Git 자동빌드 rootDirectory=mobile, Node 22.x 연동)
+#    주의: 커밋 메시지에 [skip ci]를 넣지 않는다 — Vercel Git 연동이 그 표시를 보고
+#    배포를 건너뛰기 때문에, 넣으면 피드 갱신이 사이트에 반영되지 않는다.
+#    (GitHub Actions 봇 토큰 푸시는 워크플로를 재트리거하지 않으므로 순환 실행 위험은 없다.)
 FEED_CHANGED="$(git status --porcelain mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ || true)"
 if [[ -n "$FEED_CHANGED" ]]; then
     echo "[Git] $(date '+%H:%M:%S') 모바일 피드·사진 변경 감지 → 커밋 및 푸시" >> "$LOG"
+    if [[ "$CI_MODE" == "1" ]]; then
+        git config user.name "${GIT_AUTHOR_NAME:-github-actions[bot]}" >> "$LOG" 2>&1
+        git config user.email "${GIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}" >> "$LOG" 2>&1
+    fi
     git add mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ >> "$LOG" 2>&1
-    git commit -m "chore(feed): 야간 정기 크롤링 모바일 피드·법원 사진 자동 갱신 ($(date '+%Y-%m-%d %H:%M'))" >> "$LOG" 2>&1 || true
-    if ! git push origin main >> "$LOG" 2>&1; then
+    git commit -m "chore(feed): 야간 정기 크롤링 모바일 피드·법원 사진 자동 갱신 ($(date '+%Y-%m-%d %H:%M'), ${FEED_VALID}건)" >> "$LOG" 2>&1 || true
+
+    if [[ "$CI_MODE" == "1" ]]; then
+        # 실행 중 맥북(또는 이전 실행)이 먼저 푸시했을 수 있으므로 리베이스 후 재시도
+        git pull --rebase origin main >> "$LOG" 2>&1 || {
+            echo "[경고] git pull --rebase 실패 — 이번 변경분은 다음 실행에서 재생성됩니다." >> "$LOG"
+            git rebase --abort >> "$LOG" 2>&1 || true
+        }
+    fi
+
+    PUSHED=0
+    for attempt in 1 2 3; do
+        if git push origin main >> "$LOG" 2>&1; then
+            PUSHED=1
+            break
+        fi
+        echo "[경고] git push 실패 (시도 $attempt/3) → 5초 후 재시도" >> "$LOG"
+        sleep 5
+        [[ "$CI_MODE" == "1" ]] && { git pull --rebase origin main >> "$LOG" 2>&1 || git rebase --abort >> "$LOG" 2>&1 || true; }
+    done
+    if [[ "$PUSHED" != "1" ]]; then
         FAIL_STEPS+=("git-push")
         echo "[경고] git push 실패 (로컬 커밋 유지)" >> "$LOG"
     fi
@@ -133,7 +243,7 @@ else
 fi
 
 # --force 수동 실행이거나 git push 실패 시 CLI 폴백 배포 (--archive=tgz)
-if [[ "${1:-}" == "--force" ]]; then
+if [[ "$MODE" == "force" ]]; then
     export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
     if [[ -s "$NVM_DIR/nvm.sh" ]]; then
         # shellcheck disable=SC1090
@@ -143,4 +253,4 @@ if [[ "${1:-}" == "--force" ]]; then
     run_step "Vercel 프로덕션 배포" bash -c "cd '$SCRIPT_DIR/mobile' && npx vercel --prod --yes --archive=tgz"
 fi
 
-echo "=== $(date '+%Y-%m-%d %H:%M:%S') 완료 (성공 ${OK_STEPS}단계 / 경고 ${#FAIL_STEPS[@]}단계: ${FAIL_STEPS[*]:-없음}) ===" >> "$LOG"
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') 완료 (성공 ${OK_STEPS}단계 / 건너뜀 ${SKIP_STEPS}단계 / 경고 ${#FAIL_STEPS[@]}단계: ${FAIL_STEPS[*]:-없음}) ===" >> "$LOG"

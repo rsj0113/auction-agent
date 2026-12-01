@@ -645,7 +645,7 @@ export default function DetailScreen() {
             </View>
 
             <View style={styles.dDayWrap}>
-              <Text style={styles.dDayText}>{formatDDayLabel(item.d_day)}</Text>
+              <Text style={styles.dDayText}>{formatDDayLabel(item.d_day, item.auction_date)}</Text>
             </View>
 
             {photos.length > 1 && (

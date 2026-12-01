@@ -133,9 +133,24 @@ function parseDDayNumber(dDay?: string | null): number | null {
  * - 오늘 마감: '오늘 마감'
  * - 다가오는 기일: '마감 N일 전' (예: 'D-9' -> '마감 9일 전')
  * - 기일 경과(차기 기일 지정 대기): '차기 기일 대기'
+ *
+ * auctionDate(매각/입찰마감일)를 함께 넘기면 피드에 저장된 d_day 문자열 대신
+ * Asia/Seoul 기준 오늘 날짜로 다시 계산한다. (피드가 하루 이상 낡아도
+ * 지난 기일이 '오늘 마감'으로 잘못 보이지 않게 하기 위함)
  */
-export function formatDDayLabel(dDay?: string | null): string {
+export function formatDDayLabel(dDay?: string | null, auctionDate?: string | null): string {
   const raw = (dDay || '').trim();
+
+  const dateParts = parseDateParts(auctionDate);
+  if (dateParts) {
+    const daysLeft = Math.round((dateParts.utcMs - getTodaySeoulUtcMs()) / 86_400_000);
+    if (daysLeft === 0) return '오늘 마감';
+    if (daysLeft > 0) return `마감 ${daysLeft}일 전`;
+    // 기일이 지난 물건: 원본이 '차기 기일 대기'면 그 의미를 유지
+    if (raw === '차기 기일 대기') return '차기 기일 대기';
+    return '기일 지남';
+  }
+
   if (!raw) return '기일 미정';
 
   if (raw === '오늘 마감' || /^D-Day/i.test(raw) || /^D-0$/i.test(raw)) {
@@ -192,11 +207,15 @@ export function formatSaleDateChip(
   const startParts = parseDateParts(item.onbid_info?.bid_start_date);
   const endParts = parseDateParts(item.onbid_info?.bid_end_date) || parseDateParts(item.auction_date);
 
-  // D-day는 기존 d_day 문자열을 우선 신뢰, 비어있거나 미정이면 Asia/Seoul 날짜 기준으로 직접 계산
-  let daysLeft = parseDDayNumber(item.d_day);
-  if (daysLeft === null && endParts) {
+  // 기일이 파싱되면 Asia/Seoul 오늘 날짜 기준으로 직접 계산한다.
+  // (피드의 d_day 문자열은 생성 시점 스냅샷이라 하루만 지나도 '오늘 마감'이 거짓이 됨)
+  // 날짜가 없는 물건만 기존 d_day 문자열로 폴백한다.
+  let daysLeft: number | null;
+  if (endParts) {
     const todayUtcMs = getTodaySeoulUtcMs();
     daysLeft = Math.round((endParts.utcMs - todayUtcMs) / 86_400_000);
+  } else {
+    daysLeft = parseDDayNumber(item.d_day);
   }
 
   if (daysLeft !== null && daysLeft < 0) {

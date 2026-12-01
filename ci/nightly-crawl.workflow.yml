@@ -1,0 +1,121 @@
+name: 이지경매 야간 자동 크롤링 · 피드 갱신
+
+# [설치] 이 파일을 .github/workflows/nightly-crawl.yml 로 복사해야 GitHub Actions가 실행한다.
+#        (Pickle GitHub 연결에 워크플로 파일 쓰기 권한이 없어 ci/에 보관 — ci/README.md 참고)
+#
+# 매일 05:30 KST(= 20:30 UTC 전날)에 수도권 경매·공매를 다시 긁고
+# mobile/public/data/feed_index.json · 64샤드 상세 · 번들 시드 · 법원 사진을 갱신해
+# main에 커밋·푸시한다. 푸시가 곧 Vercel `easy-auction-web` Git 연동 재배포다.
+#
+# 수동 실행: Actions 탭 → 이 워크플로 → Run workflow (또는 `gh workflow run`)
+
+on:
+  schedule:
+    - cron: '30 20 * * *'   # 05:30 Asia/Seoul
+  workflow_dispatch:
+
+permissions:
+  contents: write           # 피드 변경분 커밋·푸시
+
+# 같은 워크플로가 겹쳐 돌면 피드/사진 커밋이 충돌하므로 직렬화한다.
+concurrency:
+  group: auction-nightly-crawl
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Seoul                 # export_mobile_feed.py의 date.today()가 KST 기준이 되도록
+  PYTHONUNBUFFERED: '1'
+  AUCTION_PYTHON: python3
+  # AI 키가 없으면 규칙 엔진(--fast-rule)으로 대체 (있으면 기존처럼 GPT 분석)
+  AUCTION_FAST_RULE: ${{ (secrets.OPENAI_API_KEY != '' || secrets.GEMINI_API_KEY != '') && '0' || '1' }}
+  AUCTION_STEP_TIMEOUT: '1500'   # 단계별 25분 상한
+  AUCTION_MAX_RUNTIME: '14400'   # 크롤링 예산 4시간, 초과 시 피드 생성·커밋만 수행
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - name: 저장소 체크아웃
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Python 3.11 준비
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 파이썬 의존성 설치
+        run: pip install -r requirements.txt
+
+      - name: Playwright Chromium 설치
+        run: python -m playwright install --with-deps chromium
+
+      # auction_db.sqlite(약 38MB)를 실행 간 이어받아 재크롤링 비용과 이력을 보존한다.
+      # 캐시가 없거나 만료되면 저장소에 커밋된 DB에서 새로 시작한다(정상 동작).
+      - name: 크롤링 DB 캐시 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: auction_db.sqlite
+          key: auction-db-${{ github.run_id }}
+          restore-keys: |
+            auction-db-
+
+      - name: 야간 크롤링 · 피드 재생성 · 커밋/푸시
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: bash crawl_nightly.sh --ci
+
+      - name: 크롤링 DB 캐시 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: auction_db.sqlite
+          key: auction-db-${{ github.run_id }}
+
+      - name: 피드 요약 · 실행 점검
+        if: always()
+        run: |
+          LOG=logs/crawl_nightly.log
+          echo "### 이지경매 야간 크롤링 결과" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$LOG" ]; then
+            grep -E "^=== |\[가드|\[경고\]\[|\[건너뜀\]\[" "$LOG" | tail -40 >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          p = 'mobile/public/data/feed_index.json'
+          if os.path.exists(p):
+              d = json.load(open(p, encoding='utf-8'))
+              items = d.get('items', [])
+              upcoming = sum(1 for i in items if i.get('d_day') in ('오늘 마감',) or str(i.get('d_day','')).startswith('마감 '))
+              print(f"- 피드 생성시각: **{d.get('generated_at')}**")
+              print(f"- 매물 수: **{len(items)}건** (다가오는 기일 {upcoming}건)")
+              print(f"- 경매 {d.get('auction_count')} · 공매 매각 {d.get('onbid_sale_count')} · 공매 임대 {d.get('onbid_lease_count')}")
+          else:
+              print('- feed_index.json 없음 — 피드 생성 실패')
+          PY
+
+          # 크롤링이 사실상 전부 실패하면(차단·구조 변경 등) 조용히 넘어가지 않고 실패로 표시
+          OK_COUNT="$(grep -cE '^\[[^]]+\] [0-9]{2}:[0-9]{2}:[0-9]{2} 완료' "$LOG" 2>/dev/null || echo 0)"
+          echo "- 성공 단계: ${OK_COUNT}개" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${OK_COUNT:-0}" -lt 3 ]; then
+            echo "::error::크롤링 성공 단계가 ${OK_COUNT}개뿐입니다. 사이트 차단·코드 변경 여부를 확인하세요."
+            exit 1
+          fi
+
+      - name: 크롤링 로그 첨부
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crawl-log-${{ github.run_id }}
+          path: logs/crawl_nightly.log
+          retention-days: 14
+          if-no-files-found: ignore

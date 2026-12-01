@@ -72,7 +72,7 @@ export function buildCuratedTopItems(allItems: FeedItem[], targetCount = 12): Fe
     }
 
     // 다가오는 실매각 기일(오늘 마감 / 마감 N일 전) 매물을 오늘의 추천에 최우선 노출
-    const dLabel = formatDDayLabel(item.d_day);
+    const dLabel = formatDDayLabel(item.d_day, item.auction_date);
     if (dLabel === '오늘 마감' || dLabel.startsWith('마감 ')) score += 45;
 
     return { item, score };
