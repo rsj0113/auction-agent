@@ -178,7 +178,8 @@ def build_detail_payload(item: dict) -> dict:
         "rental_estimate": item.get("rental_estimate"),
     }
 
-MALSO_KEYWORDS = ("근저당", "저당", "가압류", "압류", "담보가등기", "경매개시", "전세권")
+# P1-2: '경매개시' 제거 (을구 담보권이 없을 때만 개시결정이 말소기준이 되며, 등기부 개시결정만으로 말소기준 승격 금지)
+MALSO_KEYWORDS = ("근저당", "저당", "가압류", "압류", "담보가등기", "전세권")
 
 
 def format_krw(val: int) -> str:
@@ -307,8 +308,43 @@ def calculate_d_day(auction_date_str: str) -> str:
         return "기일 미정"
 
 
-def extract_malso_right(rights_list: list) -> dict | None:
-    """등기부 권리 내역에서 가장 빠른 말소기준권리 추출"""
+def extract_malso_right(rights_list: list, remarks: str = "") -> dict | None:
+    """등기부 권리 내역 및 매각물건명세서 을구 최선순위설정에서 말소기준권리 추출.
+
+    P1-2 규칙:
+    1) remarks의 [매각물건명세서 을구/최선순위설정] 첫 줄을 1순위 후보로 우선 채택
+    2) rights_list의 명시적 is_standard_right 또는 MALSO_KEYWORDS(경매개시 제외) 매칭 항목
+    3) 후보가 없으면 None(미상) 반환 — 경매개시결정 날짜로 대체하지 않음
+    """
+    # 1순위 후보: 매각물건명세서 을구/최선순위설정 첫 줄
+    if remarks:
+        m_eulgu = re.search(r"을구/최선순위설정\]\s*\n(.+)", remarks)
+        if m_eulgu:
+            line1 = m_eulgu.group(1).strip()
+            dm = re.search(r"(\d{4})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{1,2})", line1)
+            if dm:
+                eulgu_date = f"{dm.group(1)}-{int(dm.group(2)):02d}-{int(dm.group(3)):02d}"
+                eulgu_name = re.sub(r"^\s*\d{4}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{1,2}\.?\s*", "", line1).strip()
+                eulgu_name = eulgu_name or "최선순위 설정"
+                # rights_list에 동일 날짜 항목이 있으면 right_holder/claim_amount 보강
+                holder = ""
+                claim_amt = 0
+                if isinstance(rights_list, list):
+                    for r in rights_list:
+                        if not isinstance(r, dict):
+                            continue
+                        r_d = str(r.get("registration_date") or r.get("date") or "").replace(".", "-").strip()
+                        if r_d == eulgu_date:
+                            holder = str(r.get("right_holder") or "")
+                            claim_amt = r.get("claim_amount") or 0
+                            break
+                return {
+                    "name": eulgu_name,
+                    "date": eulgu_date,
+                    "right_holder": holder,
+                    "claim_amount": claim_amt,
+                }
+
     if not rights_list or not isinstance(rights_list, list):
         return None
 
@@ -1267,7 +1303,7 @@ def generate_feed(limit: int | None = None) -> list[dict]:
             except Exception:
                 special_rights = []
 
-        malso_right = extract_malso_right(rights_list)
+        malso_right = extract_malso_right(rights_list, remarks=row.get("remarks") or "")
 
         # AI 권리분석 리포트 및 전체 임차인 목록을 난이도 판정 전에 먼저 파싱 (선/후순위 정밀 반영)
         ai_json_raw = row.get("ai_report_json")

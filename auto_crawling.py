@@ -2352,7 +2352,7 @@ async def main():
             resolve_court_code,
             to_api_cs_no,
         )
-        crawler = CrawlerAgent(headless=not args.no_headless)
+        crawler = AuctionCrawler(headless=not args.no_headless)
         with sqlite3.connect(DB_FILE_PATH) as _conn:
             _conn.row_factory = sqlite3.Row
             ph = ",".join(["?"] * len(target_cns))
@@ -2413,15 +2413,24 @@ async def main():
                     api_cs = to_api_cs_no(cn)
                     cort = _loc_first_court(row.get("location") or "", row.get("court_name") or "")
                     alt_cort = resolve_court_code(row.get("court_name") or "", row.get("location") or "")
-                    cand_corts = list(dict.fromkeys([cort, alt_cort] + SEOUL_COURT_CODES[:8]))
+                    cand_corts = list(dict.fromkeys([cort, alt_cort]))
                     raw_detail = {}
                     matched_cort = cort
+                    loc_nospace = (row.get("location") or "").replace(" ", "")
                     for cc in cand_corts:
                         try:
                             det = await page.evaluate(fetch_js, [api_cs, cc])
                             if det and not det.get("error"):
                                 dma_t = (det.get("data") or {}).get("dma_result") or {}
-                                if dma_t.get("dspslGdsDxdyInfo") or dma_t.get("csBaseInfo"):
+                                gds_t = dma_t.get("dspslGdsDxdyInfo") or {}
+                                if gds_t or dma_t.get("csBaseInfo"):
+                                    # 다른 법원의 동일 사건번호 오매칭 방지: 시군구 토큰이 소재지에 있는지 확인
+                                    _obj_t = (dma_t.get("dspslGdsObjLst") or [{}])[0] if isinstance(dma_t.get("dspslGdsObjLst"), list) and dma_t.get("dspslGdsObjLst") else {}
+                                    _sgg_t = str((_obj_t or {}).get("adongSggNm") or "").strip()
+                                    _sgg_tok = _sgg_t.split()[0] if _sgg_t else ""
+                                    if _sgg_tok and _sgg_tok != "검단구" and _sgg_tok not in loc_nospace:
+                                        console.print(f"[yellow]⚠️ [P0-3 법원불일치 스킵] {cn} (cort={cc}, sgg={_sgg_t}, loc={row.get('location')})[/yellow]")
+                                        continue
                                     raw_detail = det
                                     matched_cort = cc
                                     break
@@ -2455,9 +2464,17 @@ async def main():
                         raw_curst = {}
 
                     dinfo = crawler._parse_detail_json(raw_detail, raw_curst=raw_curst, expected_cs_no=api_cs)
+                    raw_photos_val = dinfo.get("photos")
+                    if isinstance(raw_photos_val, str):
+                        try:
+                            raw_photos_val = json.loads(raw_photos_val)
+                        except Exception:
+                            raw_photos_val = []
+                    if not isinstance(raw_photos_val, list):
+                        raw_photos_val = []
                     webp_photos = []
-                    for p_rel in (dinfo.get("photos") or []):
-                        if p_rel.startswith("/photos/") and p_rel.endswith(".jpg"):
+                    for p_rel in raw_photos_val:
+                        if isinstance(p_rel, str) and p_rel.startswith("/photos/") and p_rel.endswith(".jpg"):
                             fname = os.path.basename(p_rel)
                             src_jpg = os.path.join(base_d, "attachments", "photos", fname)
                             webp_name = fname[:-4] + ".webp"
@@ -2466,12 +2483,14 @@ async def main():
                                 webp_photos.append(f"/photos/{webp_name}")
                             else:
                                 webp_photos.append(p_rel)
-                        else:
+                        elif isinstance(p_rel, str):
                             webp_photos.append(p_rel)
                     p_url = webp_photos[0] if webp_photos else ""
                     new_usage = dinfo.get("usage") or row.get("usage") or ""
                     new_min_bid = dinfo.get("min_bid") or row.get("min_bid") or 0
                     new_prev = dinfo.get("prev_min_bid") or new_min_bid
+                    sr_val = dinfo.get("special_rights")
+                    sr_json = sr_val if isinstance(sr_val, str) else json.dumps(sr_val or [], ensure_ascii=False)
 
                     _conn.execute("""
                         UPDATE auction_items SET
@@ -2496,7 +2515,7 @@ async def main():
                         dinfo.get("court_name") or row.get("court_name") or "",
                         new_usage,
                         dinfo.get("remarks") or "",
-                        json.dumps(dinfo.get("special_rights") or [], ensure_ascii=False),
+                        sr_json,
                         json.dumps(dinfo.get("rights_list") or [], ensure_ascii=False),
                         p_url,
                         json.dumps(webp_photos, ensure_ascii=False),

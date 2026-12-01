@@ -62,6 +62,33 @@ def ensure_columns(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def merge_eulgu_into_rights_list(rights_list: list, remarks: str) -> list:
+    """P1-2: remarks의 [매각물건명세서 을구/최선순위설정] 첫 줄을 파싱해 rights_list에 중복 없이 병합한다."""
+    items = [dict(x) for x in rights_list if isinstance(x, dict)] if isinstance(rights_list, list) else []
+    m = re.search(r"을구/최선순위설정\]\s*\n(.+)", remarks or "")
+    if not m:
+        return items
+    line1 = m.group(1).strip()
+    dm = re.search(r"(\d{4})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{1,2})", line1)
+    if not dm:
+        return items
+    norm_date = f"{dm.group(1)}-{int(dm.group(2)):02d}-{int(dm.group(3)):02d}"
+    rest_name = re.sub(r"^\s*\d{4}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{1,2}\.?\s*", "", line1).strip()
+    r_name = rest_name or "최선순위 설정"
+
+    for ex in items:
+        ex_date_raw = str(ex.get("registration_date") or ex.get("date") or "").strip()
+        ex_dm = re.search(r"(\d{4})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{1,2})", ex_date_raw)
+        ex_norm = f"{ex_dm.group(1)}-{int(ex_dm.group(2)):02d}-{int(ex_dm.group(3)):02d}" if ex_dm else ex_date_raw.replace(".", "-")
+        ex_name = str(ex.get("type") or ex.get("name") or "").strip()
+        if ex_norm == norm_date and (ex_name == r_name or (r_name and ex_name and (r_name in ex_name or ex_name in r_name))):
+            ex["is_standard_right"] = True
+            return items
+
+    items.insert(0, {"name": r_name, "date": norm_date, "is_standard_right": True})
+    return items
+
+
 def run_offline_fixes(conn: sqlite3.Connection) -> Dict[str, int]:
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
@@ -77,6 +104,7 @@ def run_offline_fixes(conn: sqlite3.Connection) -> Dict[str, int]:
     court_fixed = 0
     sr_fixed = 0
     pyeong_fixed = 0
+    rights_fixed = 0
     updates = []
 
     for r in rows:
@@ -97,12 +125,18 @@ def run_offline_fixes(conn: sqlite3.Connection) -> Dict[str, int]:
                 rights_parsed = json.loads(r["rights_list"])
             except Exception:
                 rights_parsed = []
+        merged_rights = merge_eulgu_into_rights_list(rights_parsed, rem)
+        new_rights_json = json.dumps(merged_rights, ensure_ascii=False)
+        old_rights_json = r["rights_list"] or "[]"
+        if new_rights_json != old_rights_json:
+            rights_fixed += 1
+
         is_share = any(k in rem for k in ("지분매각", "공유지분", "지분경매"))
         new_sr = extract_special_rights(
             remarks=rem,
             location=loc,
             usage=r["usage"] or "",
-            rights_list=rights_parsed,
+            rights_list=merged_rights,
             is_share=is_share,
         )
         new_sr_json = json.dumps(new_sr, ensure_ascii=False)
@@ -118,12 +152,12 @@ def run_offline_fixes(conn: sqlite3.Connection) -> Dict[str, int]:
             new_ap = round(am2 / 3.305785, 1)
             pyeong_fixed += 1
 
-        if new_court != cur_court or new_sr_json != old_sr_json or new_ap != ap:
-            updates.append((new_court, new_sr_json, new_ap, cn))
+        if new_court != cur_court or new_sr_json != old_sr_json or new_ap != ap or new_rights_json != old_rights_json:
+            updates.append((new_court, new_sr_json, new_ap, new_rights_json, cn))
 
     if updates:
         conn.executemany(
-            "UPDATE auction_items SET court_name = ?, special_rights = ?, area_pyeong = ? WHERE case_number = ?",
+            "UPDATE auction_items SET court_name = ?, special_rights = ?, area_pyeong = ?, rights_list = ? WHERE case_number = ?",
             updates,
         )
         conn.commit()
@@ -133,6 +167,7 @@ def run_offline_fixes(conn: sqlite3.Connection) -> Dict[str, int]:
         "court_fixed": court_fixed,
         "special_rights_fixed": sr_fixed,
         "pyeong_fixed": pyeong_fixed,
+        "rights_list_fixed": rights_fixed,
     }
 
 
@@ -294,6 +329,7 @@ def _parse_curst_and_detail(row: dict, det: dict, curst: dict) -> dict | None:
             rights_parsed = json.loads(row["rights_list"])
         except Exception:
             rights_parsed = []
+    rights_parsed = merge_eulgu_into_rights_list(rights_parsed, remarks)
     special_rights = extract_special_rights(
         remarks=remarks,
         location=row.get("location") or "",
@@ -317,6 +353,7 @@ def _parse_curst_and_detail(row: dict, det: dict, curst: dict) -> dict | None:
         "area_pyeong": area_pyeong,
         "court_name": court_name,
         "remarks": remarks,
+        "rights_list": json.dumps(rights_parsed, ensure_ascii=False),
         "special_rights": json.dumps(special_rights, ensure_ascii=False),
         "tenant_registration_date": tenant_reg,
         "tenant_deposit": tenant_dep,
@@ -532,6 +569,7 @@ async def run_live_backfill(limit: int = 0, priority_only: bool = False) -> Dict
                         area_pyeong = :area_pyeong,
                         court_name = :court_name,
                         remarks = :remarks,
+                        rights_list = :rights_list,
                         special_rights = :special_rights,
                         tenant_registration_date = :tenant_registration_date,
                         tenant_deposit = :tenant_deposit,

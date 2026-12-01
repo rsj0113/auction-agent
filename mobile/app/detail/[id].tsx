@@ -1382,7 +1382,7 @@ export default function DetailScreen() {
                     <Text style={styles.malsoVal}>
                       {ai.malso_right
                         ? `${ai.malso_right.name}\n(${ai.malso_right.date})`
-                        : '등기부 원문 확인'}
+                        : '미상 (등기부 원문 확인)'}
                     </Text>
                   </View>
                   <View style={styles.malsoCard}>
