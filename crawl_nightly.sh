@@ -275,17 +275,15 @@ elif [[ -n "$FEED_CHANGED" ]]; then
     git add mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ >> "$LOG" 2>&1
     git commit -m "chore(feed): 야간 정기 크롤링 모바일 피드·법원 사진 자동 갱신 ($(date '+%Y-%m-%d %H:%M'), ${FEED_VALID}건)" >> "$LOG" 2>&1 || true
 
-    if [[ "$CI_MODE" == "1" ]]; then
-        # --autostash로 작업트리 변경(auction_db.sqlite 등)과 무관하게 리베이스 성공 보장 + 3회 재시도
-        for r_try in 1 2 3; do
-            if git pull --rebase --autostash origin main >> "$LOG" 2>&1; then
-                break
-            fi
-            log "[경고] git pull --rebase --autostash 실패 (시도 $r_try/3) → 5초 후 재시도"
-            git rebase --abort >> "$LOG" 2>&1 || true
-            sleep 5
-        done
-    fi
+    # --autostash로 작업트리 변경(auction_db.sqlite 등)과 무관하게 CI·로컬(Mac) 모두 리베이스 성공 보장 + 3회 재시도
+    for r_try in 1 2 3; do
+        if git pull --rebase --autostash origin main >> "$LOG" 2>&1; then
+            break
+        fi
+        log "[경고] git pull --rebase --autostash 실패 (시도 $r_try/3) → 5초 후 재시도"
+        git rebase --abort >> "$LOG" 2>&1 || true
+        sleep 5
+    done
 
     PUSHED=0
     for attempt in 1 2 3; do
@@ -295,9 +293,7 @@ elif [[ -n "$FEED_CHANGED" ]]; then
         fi
         log "[경고] git push 실패 (시도 $attempt/3) → 5초 후 재시도"
         sleep 5
-        if [[ "$CI_MODE" == "1" ]]; then
-            git pull --rebase --autostash origin main >> "$LOG" 2>&1 || { git rebase --abort >> "$LOG" 2>&1 || true; }
-        fi
+        git pull --rebase --autostash origin main >> "$LOG" 2>&1 || { git rebase --abort >> "$LOG" 2>&1 || true; }
     done
     if [[ "$PUSHED" != "1" ]]; then
         FAIL_STEPS+=("git-push")
