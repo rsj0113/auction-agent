@@ -208,6 +208,50 @@ if [[ "$FEED_VALID" -lt 1000 ]]; then
 fi
 log "[가드 통과] feed_index.json 정상 확인 (${FEED_VALID}건)"
 
+# 3-1. CI 축소 가드: 새 피드 건수가 원격(origin/main) 기존 건수보다 10% 이상 적으면 커밋·푸시 스킵
+#      (단, 원격 피드 generated_at이 48시간 이상 지났으면 정지 방지를 위해 갱신 허용)
+SHRINK_BLOCKED=0
+if [[ "$CI_MODE" == "1" ]]; then
+    SHRINK_CHECK="$("$PYTHON" -c "
+import json, subprocess
+from datetime import datetime
+try:
+    raw = subprocess.check_output(['git', 'show', 'origin/main:mobile/public/data/feed_index.json'], stderr=subprocess.DEVNULL)
+    rd = json.loads(raw.decode('utf-8'))
+    rcnt = len(rd.get('items', []))
+    rgen = str(rd.get('generated_at') or '').strip()
+    age_h = 999.0
+    if rgen:
+        try:
+            dt = datetime.strptime(rgen[:19], '%Y-%m-%d %H:%M:%S')
+            age_h = (datetime.now() - dt).total_seconds() / 3600.0
+        except Exception:
+            pass
+    new_cnt = int('$FEED_VALID')
+    if rcnt > 0 and new_cnt < int(rcnt * 0.90):
+        if age_h < 48.0:
+            print(f'BLOCK|{rcnt}|{age_h:.1f}')
+        else:
+            print(f'ALLOW_STALE|{rcnt}|{age_h:.1f}')
+    else:
+        print(f'OK|{rcnt}|{age_h:.1f}')
+except Exception:
+    print('OK|0|999.0')
+" 2>/dev/null || echo "OK|0|999.0")"
+    case "$SHRINK_CHECK" in
+        BLOCK\|*)
+            IFS='|' read -r _ R_CNT R_AGE <<< "$SHRINK_CHECK"
+            SHRINK_BLOCKED=1
+            FAIL_STEPS+=("ci-shrink-guard(${FEED_VALID}<${R_CNT})")
+            log "[경고][CI 축소 가드] 새 피드(${FEED_VALID}건)가 원격(${R_CNT}건, ${R_AGE}h 전)보다 10% 이상 감소 → 커밋·푸시 건너뜀"
+            ;;
+        ALLOW_STALE\|*)
+            IFS='|' read -r _ R_CNT R_AGE <<< "$SHRINK_CHECK"
+            log "[가드 예외] 원격 피드(${R_CNT}건)가 ${R_AGE}h(>=48h) 경과 → 축소(${FEED_VALID}건)되어도 갱신 진행"
+            ;;
+    esac
+fi
+
 if [[ -n "${SUPABASE_URL:-}" && -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]]; then
     run_step "Supabase 동기화" "$PYTHON" core/supabase_sync.py
 else
@@ -220,7 +264,9 @@ fi
 #    배포를 건너뛰기 때문에, 넣으면 피드 갱신이 사이트에 반영되지 않는다.
 #    (GitHub Actions 봇 토큰 푸시는 워크플로를 재트리거하지 않으므로 순환 실행 위험은 없다.)
 FEED_CHANGED="$(git status --porcelain mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ || true)"
-if [[ -n "$FEED_CHANGED" ]]; then
+if [[ "$SHRINK_BLOCKED" == "1" ]]; then
+    log "[Git] $(date '+%H:%M:%S') CI 축소 가드로 커밋·푸시 생략"
+elif [[ -n "$FEED_CHANGED" ]]; then
     log "[Git] $(date '+%H:%M:%S') 모바일 피드·사진 변경 감지 → 커밋 및 푸시"
     if [[ "$CI_MODE" == "1" ]]; then
         git config user.name "${GIT_AUTHOR_NAME:-github-actions[bot]}" >> "$LOG" 2>&1
@@ -230,11 +276,15 @@ if [[ -n "$FEED_CHANGED" ]]; then
     git commit -m "chore(feed): 야간 정기 크롤링 모바일 피드·법원 사진 자동 갱신 ($(date '+%Y-%m-%d %H:%M'), ${FEED_VALID}건)" >> "$LOG" 2>&1 || true
 
     if [[ "$CI_MODE" == "1" ]]; then
-        # 실행 중 맥북(또는 이전 실행)이 먼저 푸시했을 수 있으므로 리베이스 후 재시도
-        git pull --rebase origin main >> "$LOG" 2>&1 || {
-            log "[경고] git pull --rebase 실패 — 이번 변경분은 다음 실행에서 재생성됩니다."
+        # --autostash로 작업트리 변경(auction_db.sqlite 등)과 무관하게 리베이스 성공 보장 + 3회 재시도
+        for r_try in 1 2 3; do
+            if git pull --rebase --autostash origin main >> "$LOG" 2>&1; then
+                break
+            fi
+            log "[경고] git pull --rebase --autostash 실패 (시도 $r_try/3) → 5초 후 재시도"
             git rebase --abort >> "$LOG" 2>&1 || true
-        }
+            sleep 5
+        done
     fi
 
     PUSHED=0
@@ -246,7 +296,7 @@ if [[ -n "$FEED_CHANGED" ]]; then
         log "[경고] git push 실패 (시도 $attempt/3) → 5초 후 재시도"
         sleep 5
         if [[ "$CI_MODE" == "1" ]]; then
-            git pull --rebase origin main >> "$LOG" 2>&1 || git rebase --abort >> "$LOG" 2>&1 || true
+            git pull --rebase --autostash origin main >> "$LOG" 2>&1 || { git rebase --abort >> "$LOG" 2>&1 || true; }
         fi
     done
     if [[ "$PUSHED" != "1" ]]; then

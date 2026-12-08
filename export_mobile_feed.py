@@ -1383,11 +1383,6 @@ def generate_feed(limit: int | None = None) -> list[dict]:
         WHERE COALESCE(status_flag, '') != 'CLOSED'
           AND appraisal > 0
           AND min_bid >= 1000000
-          AND (
-              auction_date IS NULL
-              OR TRIM(auction_date) = ''
-              OR REPLACE(SUBSTR(TRIM(auction_date), 1, 10), '-', '') >= strftime('%Y%m%d', 'now', 'localtime')
-          )
         ORDER BY
             CASE WHEN usage IN ('아파트', '다세대/빌라', '오피스텔', '상가/근린시설') THEN 0 ELSE 1 END,
             CASE WHEN photo_url IS NOT NULL AND photo_url != '' THEN 0 ELSE 1 END,
