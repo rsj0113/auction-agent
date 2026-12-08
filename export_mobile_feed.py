@@ -1383,6 +1383,11 @@ def generate_feed(limit: int | None = None) -> list[dict]:
         WHERE COALESCE(status_flag, '') != 'CLOSED'
           AND appraisal > 0
           AND min_bid >= 1000000
+          AND (
+              auction_date IS NULL
+              OR TRIM(auction_date) = ''
+              OR REPLACE(SUBSTR(TRIM(auction_date), 1, 10), '-', '') >= strftime('%Y%m%d', 'now', 'localtime')
+          )
         ORDER BY
             CASE WHEN usage IN ('아파트', '다세대/빌라', '오피스텔', '상가/근린시설') THEN 0 ELSE 1 END,
             CASE WHEN photo_url IS NOT NULL AND photo_url != '' THEN 0 ELSE 1 END,
@@ -2183,8 +2188,13 @@ def main():
         with open(os.path.join(PUBLIC_DETAILS_DIR, f"{sid}.json"), "w", encoding="utf-8") as f:
             json.dump(bucket_map, f, ensure_ascii=False, separators=(",", ":"))
 
-    # 3. JS 번들 초경량 시드(mobile/assets/mobile_feed.json: 핀 + 고수익/실사진 상위 40건)
-    pinned_first = [it for it in items if it["case_number"] in PINNED_SEED_CASES]
+    # 3. JS 번들 초경량 시드(mobile/assets/mobile_feed.json: 핀(기일 유효건만) + 고수익/실사진 상위 40건)
+    today_ymd = date.today().strftime("%Y%m%d")
+    pinned_first = [
+        it for it in items
+        if it["case_number"] in PINNED_SEED_CASES
+        and (not it.get("auction_date") or str(it.get("auction_date")).replace("-", "")[:8] >= today_ymd)
+    ]
     pinned_ids = {it["case_number"] for it in pinned_first}
     rest_ranked = sorted(
         [it for it in items if it["case_number"] not in pinned_ids and it.get("source_type") != "onbid_lease"],

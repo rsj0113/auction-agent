@@ -31,6 +31,8 @@ export function buildCuratedTopItems(allItems: FeedItem[], targetCount = 12): Fe
   for (const pinnedCase of PINNED_TOP_CASE_NUMBERS) {
     const pinnedItem = saleByCase.get(pinnedCase);
     if (!pinnedItem || pickedIds.has(pinnedItem.case_number)) continue;
+    const pinDLabel = formatDDayLabel(pinnedItem.d_day, pinnedItem.auction_date);
+    if (pinDLabel === '기일 지남' || pinDLabel === '차기 기일 대기') continue;
     picked.push(pinnedItem);
     pickedIds.add(pinnedItem.case_number);
     const regionKey = (pinnedItem.short_location || '').split(' ').slice(0, 2).join(' ');
