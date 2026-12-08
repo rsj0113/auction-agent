@@ -66,6 +66,14 @@ if [[ -f "$LOG" ]]; then
     fi
 fi
 
+# 비CI(맥) 자격증명 사전 가드: cron 세션 등 Keychain 미접근 시 PID 락을 잡지 않고 launchd로 위임
+if [[ "$CI_MODE" == "0" ]]; then
+    if ! printf "protocol=https\nhost=github.com\n\n" | GIT_TERMINAL_PROMPT=0 git -C "$SCRIPT_DIR" credential fill 2>/dev/null | grep -q "^password="; then
+        log "[건너뜀] 자격증명 없음(비대화형 세션) — launchd 실행으로 위임"
+        exit 0
+    fi
+fi
+
 # 2. 중복 실행 방지 락(PID Lock)
 LOCKFILE="/tmp/auction_crawl_nightly.lock"
 if [[ -f "$LOCKFILE" ]]; then
