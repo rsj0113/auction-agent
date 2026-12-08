@@ -208,46 +208,68 @@ if [[ "$FEED_VALID" -lt 1000 ]]; then
 fi
 log "[가드 통과] feed_index.json 정상 확인 (${FEED_VALID}건)"
 
-# 3-1. CI 축소 가드: 새 피드 건수가 원격(origin/main) 기존 건수보다 10% 이상 적으면 커밋·푸시 스킵
-#      (단, 원격 피드 generated_at이 48시간 이상 지났으면 정지 방지를 위해 갱신 허용)
+# 3-1. CI 축소 가드: 새 피드 건수가 원격(origin/main → HEAD 폴백) 기존 건수보다 10% 이상 적으면 커밋·푸시 스킵
+#      (단, 기존 피드 generated_at이 48시간 이상 지났으면 정지 방지를 위해 갱신 허용)
 SHRINK_BLOCKED=0
 if [[ "$CI_MODE" == "1" ]]; then
+    git fetch origin main >/dev/null 2>&1 || true
     SHRINK_CHECK="$("$PYTHON" -c "
 import json, subprocess
 from datetime import datetime
-try:
-    raw = subprocess.check_output(['git', 'show', 'origin/main:mobile/public/data/feed_index.json'], stderr=subprocess.DEVNULL)
-    rd = json.loads(raw.decode('utf-8'))
-    rcnt = len(rd.get('items', []))
-    rgen = str(rd.get('generated_at') or '').strip()
-    age_h = 999.0
-    if rgen:
-        try:
-            dt = datetime.strptime(rgen[:19], '%Y-%m-%d %H:%M:%S')
-            age_h = (datetime.now() - dt).total_seconds() / 3600.0
-        except Exception:
-            pass
-    new_cnt = int('$FEED_VALID')
-    if rcnt > 0 and new_cnt < int(rcnt * 0.90):
-        if age_h < 48.0:
-            print(f'BLOCK|{rcnt}|{age_h:.1f}')
+
+raw = None
+ref_used = 'none'
+for ref in ('origin/main:mobile/public/data/feed_index.json', 'HEAD:mobile/public/data/feed_index.json'):
+    try:
+        raw = subprocess.check_output(['git', 'show', ref], stderr=subprocess.DEVNULL)
+        ref_used = ref.split(':')[0]
+        break
+    except Exception:
+        continue
+
+if not raw:
+    print('NONE|0|999.0|none')
+else:
+    try:
+        rd = json.loads(raw.decode('utf-8'))
+        rcnt = len(rd.get('items', []))
+        rgen = str(rd.get('generated_at') or '').strip()
+        age_h = 999.0
+        if rgen:
+            try:
+                dt = datetime.strptime(rgen[:19], '%Y-%m-%d %H:%M:%S')
+                age_h = max(0.0, (datetime.now() - dt).total_seconds() / 3600.0)
+            except Exception:
+                pass
+        new_cnt = int('$FEED_VALID')
+        if rcnt > 0 and new_cnt < int(rcnt * 0.90):
+            if age_h < 48.0:
+                print(f'BLOCK|{rcnt}|{age_h:.1f}|{ref_used}')
+            else:
+                print(f'ALLOW_STALE|{rcnt}|{age_h:.1f}|{ref_used}')
         else:
-            print(f'ALLOW_STALE|{rcnt}|{age_h:.1f}')
-    else:
-        print(f'OK|{rcnt}|{age_h:.1f}')
-except Exception:
-    print('OK|0|999.0')
-" 2>/dev/null || echo "OK|0|999.0")"
+            print(f'OK|{rcnt}|{age_h:.1f}|{ref_used}')
+    except Exception:
+        print('NONE|0|999.0|parse_err')
+" 2>/dev/null || echo "NONE|0|999.0|err")"
     case "$SHRINK_CHECK" in
         BLOCK\|*)
-            IFS='|' read -r _ R_CNT R_AGE <<< "$SHRINK_CHECK"
+            IFS='|' read -r _ R_CNT R_AGE R_REF <<< "$SHRINK_CHECK"
             SHRINK_BLOCKED=1
             FAIL_STEPS+=("ci-shrink-guard(${FEED_VALID}<${R_CNT})")
-            log "[경고][CI 축소 가드] 새 피드(${FEED_VALID}건)가 원격(${R_CNT}건, ${R_AGE}h 전)보다 10% 이상 감소 → 커밋·푸시 건너뜀"
+            log "[CI 축소 가드] 기존 ${R_CNT} → 신규 ${FEED_VALID} (차단, 경과 ${R_AGE}h, ref=${R_REF})"
             ;;
         ALLOW_STALE\|*)
-            IFS='|' read -r _ R_CNT R_AGE <<< "$SHRINK_CHECK"
-            log "[가드 예외] 원격 피드(${R_CNT}건)가 ${R_AGE}h(>=48h) 경과 → 축소(${FEED_VALID}건)되어도 갱신 진행"
+            IFS='|' read -r _ R_CNT R_AGE R_REF <<< "$SHRINK_CHECK"
+            log "[CI 축소 가드] 기존 ${R_CNT} → 신규 ${FEED_VALID} (48h예외허용, 경과 ${R_AGE}h, ref=${R_REF})"
+            ;;
+        OK\|*)
+            IFS='|' read -r _ R_CNT R_AGE R_REF <<< "$SHRINK_CHECK"
+            log "[CI 축소 가드] 기존 ${R_CNT} → 신규 ${FEED_VALID} (허용, 경과 ${R_AGE}h, ref=${R_REF})"
+            ;;
+        *)
+            IFS='|' read -r _ R_CNT R_AGE R_REF <<< "$SHRINK_CHECK"
+            log "[CI 축소 가드] 기존 ${R_CNT} → 신규 ${FEED_VALID} (기준없음, 경과 ${R_AGE}h, ref=${R_REF})"
             ;;
     esac
 fi
