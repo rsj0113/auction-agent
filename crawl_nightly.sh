@@ -206,7 +206,7 @@ if [[ "$FEED_VALID" -lt 1000 ]]; then
     log "[가드 중단] feed_index.json 검증 실패(건수=$FEED_VALID < 1000) — 커밋/배포를 안전 스킵합니다."
     exit 1
 fi
-log "[가드 통과] feed_index.json 정상 확인 ($FEED_VALID건)"
+log "[가드 통과] feed_index.json 정상 확인 (${FEED_VALID}건)"
 
 if [[ -n "${SUPABASE_URL:-}" && -n "${SUPABASE_SERVICE_ROLE_KEY:-}" ]]; then
     run_step "Supabase 동기화" "$PYTHON" core/supabase_sync.py
