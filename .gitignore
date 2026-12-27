@@ -38,3 +38,7 @@ attachments/
 
 # 대용량 법원 사진 로컬 캐시 (GitHub 2GB 푸시 한도 초과 방지 — 기존 커밋된 사진은 유지)
 frontend/public/photos/
+
+# 실거래 API 캐시·매도 추정 산출물
+logs/cache/
+logs/resale/

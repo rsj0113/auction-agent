@@ -9,6 +9,7 @@ High-Speed Korean National Address Geocoder & Coordinate Engine
 """
 
 import hashlib
+import math
 import re
 import sqlite3
 from typing import Dict, Optional, Tuple
@@ -403,7 +404,69 @@ EMD_COORDS: Dict[str, Tuple[float, float]] = {
     "한남동": (37.5345, 127.0045), "이태원동": (37.5345, 126.9945),
     "이촌동": (37.5205, 126.9725), "노량진동": (37.5115, 126.9415),
     "상도동": (37.5015, 126.9455), "천호동": (37.5435, 127.1275),
+    "김포시 장기동": (37.6418, 126.6726),  # 법원 제공 좌표 6건 평균 (인천 계양구 장기동과 구분)
 }
+
+
+def katec_to_wgs84(x: float, y: float) -> Tuple[float, float]:
+    """KATEC(TM128, Bessel) 평면좌표 → WGS84 (lat, lng). 외부 의존성 없는 역TM + 7매개변수 변환."""
+    a, f = 6377397.155, 1 / 299.1528128
+    k0, lat0, lon0, fe, fn = 0.9999, math.radians(38.0), math.radians(128.0), 400000.0, 600000.0
+    e2 = f * (2 - f)
+    ep2 = e2 / (1 - e2)
+
+    def meridian(phi):
+        return a * ((1 - e2 / 4 - 3 * e2**2 / 64 - 5 * e2**3 / 256) * phi
+                    - (3 * e2 / 8 + 3 * e2**2 / 32 + 45 * e2**3 / 1024) * math.sin(2 * phi)
+                    + (15 * e2**2 / 256 + 45 * e2**3 / 1024) * math.sin(4 * phi)
+                    - (35 * e2**3 / 3072) * math.sin(6 * phi))
+
+    mu = (meridian(lat0) + (y - fn) / k0) / (a * (1 - e2 / 4 - 3 * e2**2 / 64 - 5 * e2**3 / 256))
+    e1 = (1 - math.sqrt(1 - e2)) / (1 + math.sqrt(1 - e2))
+    phi1 = (mu + (3 * e1 / 2 - 27 * e1**3 / 32) * math.sin(2 * mu)
+            + (21 * e1**2 / 16 - 55 * e1**4 / 32) * math.sin(4 * mu)
+            + (151 * e1**3 / 96) * math.sin(6 * mu))
+    c1, t1 = ep2 * math.cos(phi1) ** 2, math.tan(phi1) ** 2
+    n1 = a / math.sqrt(1 - e2 * math.sin(phi1) ** 2)
+    r1 = a * (1 - e2) / (1 - e2 * math.sin(phi1) ** 2) ** 1.5
+    d = (x - fe) / (n1 * k0)
+    lat = phi1 - (n1 * math.tan(phi1) / r1) * (
+        d**2 / 2 - (5 + 3 * t1 + 10 * c1 - 4 * c1**2 - 9 * ep2) * d**4 / 24
+        + (61 + 90 * t1 + 298 * c1 + 45 * t1**2 - 252 * ep2 - 3 * c1**2) * d**6 / 720)
+    lon = lon0 + (d - (1 + 2 * t1 + c1) * d**3 / 6
+                  + (5 - 2 * c1 + 28 * t1 - 3 * c1**2 + 8 * ep2 + 24 * t1**2) * d**5 / 120) / math.cos(phi1)
+
+    # Bessel 지심좌표 → WGS84 (position vector)
+    n = a / math.sqrt(1 - e2 * math.sin(lat) ** 2)
+    px, py, pz = n * math.cos(lat) * math.cos(lon), n * math.cos(lat) * math.sin(lon), n * (1 - e2) * math.sin(lat)
+    sec = math.pi / 648000
+    rx, ry, rz, m = 1.16 * sec, -2.31 * sec, -1.63 * sec, 1 + 6.43e-6
+    qx = -115.80 + m * (px - rz * py + ry * pz)
+    qy = 474.99 + m * (rz * px + py - rx * pz)
+    qz = 674.11 + m * (-ry * px + rx * py + pz)
+
+    wa, wf = 6378137.0, 1 / 298.257223563
+    we2 = wf * (2 - wf)
+    p = math.hypot(qx, qy)
+    phi = math.atan2(qz, p * (1 - we2))
+    for _ in range(5):
+        nn = wa / math.sqrt(1 - we2 * math.sin(phi) ** 2)
+        phi = math.atan2(qz + we2 * nn * math.sin(phi), p)
+    return round(math.degrees(phi), 6), round(math.degrees(math.atan2(qy, qx)), 6)
+
+
+def court_row_coords(row: dict) -> Tuple[Optional[float], Optional[float]]:
+    """법원 목록 API 행의 xCordi/yCordi 를 변환한다. (wgs84X/Ycordi 는 정수로만 내려와 사용 불가)"""
+    try:
+        x, y = float(row.get("xCordi") or 0), float(row.get("yCordi") or 0)
+    except (TypeError, ValueError):
+        return None, None
+    if x <= 0 or y <= 0:
+        return None, None
+    lat, lng = katec_to_wgs84(x, y)
+    if not (33.0 <= lat <= 39.0 and 124.0 <= lng <= 132.0):
+        return None, None
+    return lat, lng
 
 
 def geocode_address(
@@ -466,6 +529,9 @@ def geocode_address(
     for token in loc.split():
         if token.endswith(("동", "읍", "면")) and len(token) >= 2 and not re.match(r"^[0-9가-하]+동$", token):
             emd_candidates.append(token)
+
+    # '시 + 동' 키는 직접 대조 (위 건물동 제외 정규식이 '장기동' 같은 동 이름도 거른다)
+    emd_candidates[:0] = [k for k in EMD_COORDS if " " in k and k in combined_text]
 
     for cand in emd_candidates:
         if cand in EMD_COORDS:

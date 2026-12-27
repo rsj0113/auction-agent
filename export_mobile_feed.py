@@ -812,6 +812,27 @@ def determine_difficulty(
         return "YELLOW", "INTERMEDIATE", "입찰 전 매각물건명세서 세부 조건 확인", 0
 
 
+_DEPOSIT_RATE_RE = re.compile(
+    r"(?:매수\s*신청(?:의)?\s*|입찰\s*|매수\s*)?보증(?:금액|금)(?:은|는|을)?\s*[:：]?\s*"
+    r"(?:최저\s*(?:매각)?\s*(?:가격|가)?(?:의)?\s*)?"
+    r"(?:(\d{1,2})\s*(?:%|퍼센트)|10\s*분의\s*(\d)|(\d)\s*/\s*10(?!\d))"
+)
+
+
+def parse_deposit_rate(remarks: str) -> float:
+    """비고의 특별매각조건에서 입찰보증금 비율을 읽는다. 명시가 없으면 10%.
+
+    '재매각' 단어만으로는 20%로 추정하지 않는다(법원마다 비율이 다를 수 있음).
+    """
+    rates = []
+    for m in _DEPOSIT_RATE_RE.finditer(remarks or ""):
+        pct, of_ten, slash = m.groups()
+        rate = int(pct) / 100 if pct else int(of_ten or slash) / 10
+        if 0.1 <= rate <= 0.5:
+            rates.append(rate)
+    return max(rates, default=0.1)
+
+
 _REMARK_WARNING_RULES = [
     ("AREA_STRUCT_DIFF", "⚠️ 등기부·건축물대장 면적/구조 상이", "HIGH", r"(면적|구조|현황).{0,18}(상이|불일치|다름)"),
     ("CLOSED_UNKNOWN_OCC", "⚠️ 폐문부재 · 점유관계 미상", "HIGH", r"(폐문부재|점유.{0,8}미상|점유자.{0,8}미상|만나지\s*못|임대차.{0,8}미상)"),
@@ -1380,7 +1401,7 @@ def generate_feed(limit: int | None = None) -> list[dict]:
     query = """
         SELECT *
         FROM auction_items
-        WHERE COALESCE(status_flag, '') != 'CLOSED'
+        WHERE COALESCE(status_flag, '') NOT IN ('CLOSED', 'SOLD')
           AND appraisal > 0
           AND min_bid >= 1000000
         ORDER BY
@@ -1534,7 +1555,7 @@ def generate_feed(limit: int | None = None) -> list[dict]:
         bullet_right = f"{right_icon} {right_summary}"
         bullet_price = f"💸 {ref_short}({format_krw_short(ref_val)})보다 {gap_short} 저렴 (-{discount_pct}%)"
 
-        deposit_req = int(min_bid * 0.1)
+        deposit_req = int(min_bid * parse_deposit_rate(row.get("remarks") or ""))
         d_day_str = calculate_d_day(auction_date_str)
         bullet_cash = f"🪙 입찰 보증금 {format_krw(deposit_req)} 준비 · {d_day_str}"
 

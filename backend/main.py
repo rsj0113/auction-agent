@@ -1063,7 +1063,7 @@ def get_auction_detail(case_number: str):
         # Attach villa recent transaction info
         try:
             from core.villa_transactions import get_villa_trade_info
-            v_info = get_villa_trade_info(item_data)
+            v_info = get_villa_trade_info(item_data, fetch=True)
             if v_info:
                 item_data["villa_trade_info"] = v_info
         except Exception:

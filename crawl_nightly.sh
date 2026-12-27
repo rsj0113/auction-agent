@@ -153,7 +153,7 @@ if [[ ! -f "$SCRIPT_DIR/auction_db.sqlite" ]]; then
 fi
 
 # 0단: 수도권 16개 법원 진행 물건 전수 고속 스캔 (5,000건+ 커버리지 확보)
-run_step "수도권 전수 스캔" "$PYTHON" core/fast_metro_scanner.py --scope metro --max-per-court 600
+run_step "수도권 전수 스캔" "$PYTHON" core/fast_metro_scanner.py --scope metro --max-per-court 1200
 
 # 일반 매물: 수도권(서울·경기·인천) 종류별(아파트:0201, 오피스텔:0205, 다세대/빌라:0204) 각 법원당 최대 150개씩 수집
 for region in "서울" "경기" "인천"; do
@@ -190,6 +190,7 @@ else
     log "[건너뜀][낙찰결과-온비드] $(date '+%H:%M:%S') DATA_GO_KR_KEY 미설정"
 fi
 run_step "낙찰결과-대법원" "$PYTHON" core/court_results_scraper.py --courts "서울중앙지방법원,성남지원,수원지방법원,인천지방법원,고양지원,안양지원,부천지원" --max-pages 2
+run_step "지난 기일 재확인" "$PYTHON" core/refresh_past_items.py --limit 500
 run_step "DB 만료정리" "$PYTHON" cleanup_db.py --days 30
 run_step "법원 사진 백필" "$PYTHON" core/backfill_court_photos.py --crawl-limit 250 --concurrency 5
 

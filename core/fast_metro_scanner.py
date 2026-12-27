@@ -30,7 +30,8 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from core.geocoder import geocode_address
+from core.case_identity import is_other_court
+from core.geocoder import court_row_coords, geocode_address
 from core.special_rights import extract_special_rights
 
 DB_PATH = os.path.join(ROOT_DIR, "auction_db.sqlite")
@@ -205,13 +206,16 @@ def upsert_scanned_rows(db_path: str, rows: List[dict]) -> Tuple[int, int]:
     except sqlite3.OperationalError:
         pass
 
-    existing_map: Dict[str, Tuple[int, Optional[float], Optional[float], float]] = {}
-    for cn, mb, lat, lng, py in cur.execute("SELECT case_number, min_bid, lat, lng, COALESCE(area_pyeong, 0) FROM auction_items").fetchall():
-        existing_map[cn] = (int(mb or 0), lat, lng, float(py or 0))
+    existing_map: Dict[str, tuple] = {}
+    for cn, mb, lat, lng, court, loc, rmk in cur.execute(
+        "SELECT case_number, min_bid, lat, lng, court_name, location, remarks FROM auction_items"
+    ).fetchall():
+        existing_map[cn] = (int(mb or 0), lat, lng, court or "", loc or "", rmk or "")
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     inserted = 0
     updated = 0
+    collisions: List[str] = []
 
     for item in rows:
         cn = item["case_number"]
@@ -223,15 +227,31 @@ def upsert_scanned_rows(db_path: str, rows: List[dict]) -> Tuple[int, int]:
 
         lat = item["lat"]
         lng = item["lng"]
-        if not lat or not lng or lat == round(lat) or lng == round(lng):
+        exact = bool(lat and lng)  # 법원 제공 좌표
+        if not exact:
             glat, glng = geocode_address(item["location"])
             lat, lng = glat, glng
 
+        is_favorite = 0
+        if ex is not None and is_other_court(ex[3], item["court_name"]):
+            collisions.append(f"{cn}({ex[3]}↔{item['court_name']})")
+            continue
+        if ex is not None and _sgg_token(ex[4]) != _sgg_token(item["location"]):
+            # 기존 행이 다른 물건 정보로 오염됨 → 사진·권리까지 버리고 새로 적재
+            fav = cur.execute("SELECT is_favorite FROM auction_items WHERE case_number = ?", (cn,)).fetchone()
+            is_favorite = fav[0] if fav else 0
+            cur.execute("DELETE FROM auction_items WHERE case_number = ?", (cn,))
+            ex = None
+
         if ex is not None:
-            old_mb, old_lat, old_lng, old_py = ex
+            old_mb, old_lat, old_lng, _court, _loc, old_remarks = ex
+            new_remarks = _merge_remarks(old_remarks, item["remarks"])
             new_status = "UPDATED" if (old_mb > 0 and old_mb != min_bid) else "UNCHANGED"
-            use_lat = old_lat if (old_lat and old_lat != round(old_lat)) else lat
-            use_lng = old_lng if (old_lng and old_lng != round(old_lng)) else lng
+            use_lat, use_lng = old_lat, old_lng
+            # 법원 좌표가 있으면 우선. 추정 좌표는 기존 값이 없거나 3km 넘게 어긋날 때만 교체
+            if (exact or not old_lat or not old_lng or old_lat == round(old_lat) or old_lng == round(old_lng)
+                    or (lat and lng and _distance_km(old_lat, old_lng, lat, lng) > 3.0)):
+                use_lat, use_lng = lat, lng
             cur.execute("""
                 UPDATE auction_items
                 SET appraisal = CASE WHEN ? > 0 THEN ? ELSE appraisal END,
@@ -247,14 +267,15 @@ def upsert_scanned_rows(db_path: str, rows: List[dict]) -> Tuple[int, int]:
                     area_pyeong = CASE WHEN COALESCE(area_pyeong, 0) <= 0 AND ? > 0 THEN ? ELSE area_pyeong END,
                     addr_sgg = CASE WHEN COALESCE(addr_sgg, '') = '' THEN ? ELSE addr_sgg END,
                     addr_emd = CASE WHEN COALESCE(addr_emd, '') = '' THEN ? ELSE addr_emd END,
-                    court_name = CASE WHEN COALESCE(court_name, '') = '' THEN ? ELSE court_name END
+                    court_name = CASE WHEN COALESCE(court_name, '') = '' THEN ? ELSE court_name END,
+                    remarks = ?
                 WHERE case_number = ?
             """, (
                 appraisal, appraisal, min_bid, min_bid, item["failed_count"],
                 item["auction_date"], item["auction_date"], now_str, new_status,
                 use_lat, use_lng,
                 item["area_m2"], item["area_m2"], item["area_pyeong"], item["area_pyeong"],
-                item["addr_sgg"], item["addr_emd"], item["court_name"], cn,
+                item["addr_sgg"], item["addr_emd"], item["court_name"], new_remarks, cn,
             ))
             updated += 1
         else:
@@ -280,12 +301,53 @@ def upsert_scanned_rows(db_path: str, rows: List[dict]) -> Tuple[int, int]:
                 item["addr_sgg"], item["addr_emd"], item["auction_date"],
                 item["remarks"], sr_json, lat, lng, item["court_name"],
             ))
-            existing_map[cn] = (min_bid, lat, lng, item["area_pyeong"])
+            if is_favorite:
+                cur.execute("UPDATE auction_items SET is_favorite = ? WHERE case_number = ?", (is_favorite, cn))
+            existing_map[cn] = (min_bid, lat, lng, item["court_name"], item["location"], item["remarks"])
             inserted += 1
 
     conn.commit()
     conn.close()
+    if collisions:
+        print(f"  ⚠️ 법원 간 사건번호 충돌 {len(collisions)}건 제외: {', '.join(collisions[:5])}")
     return inserted, updated
+
+
+def _sgg_token(location: str) -> str:
+    tokens = (location or "").split()
+    return tokens[1] if len(tokens) > 1 else ""
+
+
+def _distance_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    return (((lat1 - lat2) * 111.0) ** 2 + ((lng1 - lng2) * 88.0) ** 2) ** 0.5
+
+
+def _merge_remarks(old: str, new: str) -> str:
+    """목록 API의 새 비고(재매각·보증금 20% 등)를 기존 상세 비고를 지우지 않고 덧붙인다."""
+    squash = lambda t: re.sub(r"\s+", "", t or "")
+    if not new or squash(new) in squash(old):
+        return old
+    return f"{new}\n\n{old}".strip()
+
+
+async def _fetch_page(page, script: str, args: list, attempts: int = 3) -> dict:
+    """'Failed to fetch' 등 일시 차단은 대기 후 세션을 다시 열어 재시도한다."""
+    res: dict = {}
+    for attempt in range(attempts):
+        try:
+            res = await page.evaluate(script, args)
+        except Exception as e:
+            res = {"error": str(e)}
+        if res and not res.get("error"):
+            return res
+        if attempt < attempts - 1:
+            await asyncio.sleep(10 * (attempt + 1))
+            try:
+                await page.goto(COURT_SEARCH_URL, wait_until="domcontentloaded", timeout=30000)
+                await asyncio.sleep(2.5)
+            except Exception:
+                pass
+    return res
 
 
 async def scan_courts(scope: str = "metro", max_per_court: int = 600, page_size: int = 40, db_path: str = DB_PATH):
@@ -315,15 +377,18 @@ async def scan_courts(scope: str = "metro", max_per_court: int = 600, page_size:
         courts = METRO_COURTS if scope == "metro" else await fetch_nationwide_courts(page)
         print(f"🏛️ 대상 법원: {len(courts)}개")
 
+        partial_courts: List[str] = []
         for idx, (court_name, b_code) in enumerate(courts.items(), 1):
             court_rows: List[dict] = []
-            seen_cases = set()
+            seen_cases: Dict[str, Tuple[int, int]] = {}  # 사건번호 → (court_rows 위치, 물건번호)
+            fetch_failed = False
             page_no = 1
             total_cnt: Optional[int] = None
             sample_logged = False
 
             while len(court_rows) < max_per_court:
-                api_res = await page.evaluate(
+                api_res = await _fetch_page(
+                    page,
                     """async ([cortCd, pageNo, pageSize]) => {
                         try {
                             const r = await fetch('/pgj/pgjsearch/searchControllerMain.on', {
@@ -375,7 +440,8 @@ async def scan_courts(scope: str = "metro", max_per_court: int = 600, page_size:
                 )
 
                 if not api_res or api_res.get("error"):
-                    print(f"  ⚠️ [{idx}/{len(courts)}] {court_name} p{page_no} 오류: {api_res}")
+                    print(f"  ⚠️ [{idx}/{len(courts)}] {court_name} p{page_no} 오류(재시도 실패): {api_res}")
+                    fetch_failed = True
                     break
 
                 sdata = api_res.get("data") or {}
@@ -388,6 +454,8 @@ async def scan_courts(scope: str = "metro", max_per_court: int = 600, page_size:
                         total_cnt = len(rows_api)
 
                 if not rows_api:
+                    if total_cnt and (page_no - 1) * page_size < total_cnt:
+                        fetch_failed = True  # 전체 건수에 못 미쳐 빈 페이지
                     break
 
                 if not sample_logged and idx == 1 and page_no == 1:
@@ -399,9 +467,15 @@ async def scan_courts(scope: str = "metro", max_per_court: int = 600, page_size:
                     if len(court_rows) >= max_per_court:
                         break
                     cn = (r_obj.get("srnSaNo") or "").strip()
-                    if not cn or cn in seen_cases:
+                    if not cn:
                         continue
-                    seen_cases.add(cn)
+                    # 물건이 여러 개인 사건은 물건번호가 가장 작은 것을 대표로 (상세 수집과 동일 기준)
+                    try:
+                        seq = int(r_obj.get("maemulSer") or 1)
+                    except Exception:
+                        seq = 1
+                    if cn in seen_cases and seq >= seen_cases[cn][1]:
+                        continue
 
                     loc = (r_obj.get("printSt") or r_obj.get("convAddr") or "").strip()
                     if not loc:
@@ -429,13 +503,9 @@ async def scan_courts(scope: str = "metro", max_per_court: int = 600, page_size:
                     sgg, emd = _parse_addr_parts(r_obj, loc)
                     flr = _extract_floor(loc)
                     remarks = str(r_obj.get("mulBigo") or r_obj.get("dspslGdsRmk") or "").strip()
-                    try:
-                        lat_v = float(r_obj.get("wgs84Ycordi") or 0) or None
-                        lng_v = float(r_obj.get("wgs84Xcordi") or 0) or None
-                    except Exception:
-                        lat_v, lng_v = None, None
+                    lat_v, lng_v = court_row_coords(r_obj)
 
-                    court_rows.append({
+                    row = {
                         "case_number": cn,
                         "location": loc,
                         "usage": usg_norm,
@@ -452,7 +522,14 @@ async def scan_courts(scope: str = "metro", max_per_court: int = 600, page_size:
                         "lat": lat_v,
                         "lng": lng_v,
                         "court_name": court_name,
-                    })
+                    }
+                    if cn in seen_cases:
+                        pos = seen_cases[cn][0]
+                        court_rows[pos] = row
+                    else:
+                        pos = len(court_rows)
+                        court_rows.append(row)
+                    seen_cases[cn] = (pos, seq)
 
                 if len(rows_api) < page_size or (total_cnt and page_no * page_size >= total_cnt):
                     break
@@ -464,9 +541,11 @@ async def scan_courts(scope: str = "metro", max_per_court: int = 600, page_size:
             total_inserted += ins
             total_updated += upd
             print(
-                f"  [{idx:02d}/{len(courts)}] ✅ {court_name}({b_code}): "
+                f"  [{idx:02d}/{len(courts)}] {'⚠️ 부분수집' if fetch_failed else '✅'} {court_name}({b_code}): "
                 f"진행 {total_cnt or 0}건 중 {len(court_rows)}건 스캔 → 신규 +{ins} / 갱신 {upd}"
             )
+            if fetch_failed:
+                partial_courts.append(court_name)
             await asyncio.sleep(0.4)
 
         await browser.close()
@@ -474,6 +553,9 @@ async def scan_courts(scope: str = "metro", max_per_court: int = 600, page_size:
     print(
         f"\n🏁 고속 전수 스캔 완료({scope}): 스캔 {total_found}건 · 신규 +{total_inserted}건 · 갱신 {total_updated}건"
     )
+    if partial_courts:
+        print(f"⚠️ 부분수집 법원 {len(partial_courts)}개: {', '.join(partial_courts)}")
+        sys.exit(1)  # 야간 파이프라인에 실패 단계로 남긴다 (적재분은 유지)
 
 
 if __name__ == "__main__":

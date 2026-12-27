@@ -16,6 +16,7 @@ from core.logging_system import ErrorCategory, log_error_event, get_logger, _cla
 
 _logger = get_logger()
 from core.special_rights import extract_special_rights
+from core.case_identity import has_detail, is_other_court
 
 from playwright.async_api import async_playwright, Page, Frame
 from openai import OpenAI
@@ -156,6 +157,10 @@ class AuctionDBAgent:
             Tuple[str, Optional[int]]: (변경상태 'NEW'|'UPDATED'|'UNCHANGED', 이전 최저가)
         """
         existing = self.get_existing_item(item['case_number'])
+        if existing and is_other_court(existing.get('court_name'), item.get('court_name')):
+            console.print(f"[yellow]⚠️ 법원 간 사건번호 충돌: {item['case_number']} "
+                          f"(기존 {existing.get('court_name')} / 수집 {item.get('court_name')}) — 저장 생략[/yellow]")
+            return "SKIPPED", None
         now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         created_at_str = (existing.get('created_at') if existing else None) or now_str
         ai_model_str = ai_report.get('ai_model') or (existing.get('ai_model') if existing else None) or OPENAI_MODEL
@@ -1241,7 +1246,7 @@ class AuctionCrawler:
                 user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                 viewport={'width': 1280, 'height': 900},
                 ignore_https_errors=True,
-                locale="ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+                locale="ko-KR",
                 timezone_id="Asia/Seoul"
             )
             
@@ -1415,11 +1420,8 @@ class AuctionCrawler:
                                 except Exception:
                                     fc_v = 0
                                 mae_giil = str(r_obj.get("maeGiil") or "").strip()
-                                try:
-                                    lat_api = float(r_obj.get("wgs84Ycordi") or 0) or None
-                                    lng_api = float(r_obj.get("wgs84Xcordi") or 0) or None
-                                except Exception:
-                                    lat_api, lng_api = None, None
+                                from core.geocoder import court_row_coords
+                                lat_api, lng_api = court_row_coords(r_obj)
                                 basic_items.append({
                                     "case_number": case_no,
                                     "location": loc_s,
@@ -1854,7 +1856,7 @@ class AuctionCrawler:
                 extra_headers = {k: v for k, v in captured_xhr_headers.items()
                                  if k not in ('content-type',)}
                 fetch_js = f"""
-                async ([csNo, cortOfcCd]) => {{
+                async ([csNo, cortOfcCd, gdsSeq]) => {{
                     const extraHeaders = {json.dumps(extra_headers)};
                     const resp = await fetch('/pgj/pgj15B/selectAuctnCsSrchRslt.on', {{
                         method: 'POST',
@@ -1867,7 +1869,7 @@ class AuctionCrawler:
                             // [P1-1 규칙] 현재 DB PK는 case_number 단독이며, 1사건 N물건 시 1번 물건(dspslGdsSeq='1')만 사건 대표로 저장한다.
                             dma_srchGdsDtlSrch: {{
                                 csNo: csNo, cortOfcCd: cortOfcCd,
-                                dspslGdsSeq: '1', pgmId: 'PGJ151F01'
+                                dspslGdsSeq: gdsSeq || '1', pgmId: 'PGJ151F01'
                             }}
                         }})
                     }});
@@ -1901,13 +1903,18 @@ class AuctionCrawler:
                 extracted_items = []
                 # P0-2: DOM row_id가 아닌 case_number 키 캐시 사용
                 case_detail_cache: dict = {}
+                code_to_court = {v: k for k, v in all_court_code_map.items() if k.endswith(("법원", "지원"))}
+
+                def court_of(bi_item: dict) -> str:
+                    return code_to_court.get(bi_item.get('bo_cd') or cort_ofc_cd, "")
+
                 # 기존 DB 물건 빠른 조회용 맵 + 신규 물건 Phase 1 즉시 선등록 (전체 매물 즉시 노출)
                 existing_map: dict = {}
                 try:
                     now_init = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
                     with sqlite3.connect(DB_FILE_PATH) as _conn:
-                        for _r in _conn.execute("SELECT case_number, min_bid, rights_list FROM auction_items"):
-                            existing_map[_r[0]] = (_r[1], _r[2])
+                        for _r in _conn.execute("SELECT case_number, min_bid, rights_list, court_name FROM auction_items"):
+                            existing_map[_r[0]] = (_r[1], _r[2], _r[3])
                         new_batch = []
                         for bi in basic_items:
                             cn = bi['case_number']
@@ -1944,7 +1951,7 @@ class AuctionCrawler:
                                     app_v, min_v, min_v, fc_v, "[]", "", 0, 0,
                                     score_v, grade_v, f"감정가 대비 {disc_v}% 할인 매물", f"{int(min_v * 1.03):,}원",
                                     rep_v, now_init, now_init, "Rule-Engine", "NEW",
-                                    app_v, margin_v, disc_v, 0, "감정가기준", lat_v, lng_v, ad_v
+                                    app_v, margin_v, disc_v, 0, "감정가기준", lat_v, lng_v, ad_v, court_of(bi)
                                 ))
                         if new_batch:
                             _conn.executemany("""
@@ -1954,14 +1961,15 @@ class AuctionCrawler:
                                     ai_score, ai_grade, ai_verdict, ai_suggested_bid, ai_report_json,
                                     last_updated, created_at, ai_model, status_flag,
                                     market_price, safety_margin, market_discount_pct, market_match_count, market_match_level,
-                                    lat, lng, auction_date
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    lat, lng, auction_date, court_name
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """, new_batch)
                             _conn.commit()
                             console.print(f"[bold green]⚡ Phase 1 신규 매물 {len(new_batch)}건 DB 즉시 등록 완료![/bold green]")
                 except Exception as e_init:
                     console.print(f"[dim yellow]⚠️ Phase 1 선등록 예외: {e_init}[/dim yellow]")
 
+                empty_in_row = 0
                 for bi in basic_items:
                     case_number = bi['case_number']
                     appraisal   = bi['appraisal']
@@ -1972,7 +1980,10 @@ class AuctionCrawler:
 
                     # 스마트 증분 스킵: 이미 DB에 존재하고 최저가 변동이 없으며 등기/권리 정보가 있는 경우 상세 XHR 스킵
                     if case_number in existing_map:
-                        ex_min_bid, ex_rights = existing_map[case_number]
+                        ex_min_bid, ex_rights, ex_court = existing_map[case_number]
+                        if is_other_court(ex_court, court_of(bi)):
+                            console.print(f"[yellow]⚠️ {case_number} 법원 간 사건번호 충돌 ({ex_court}↔{court_of(bi)}) — 건너뜀[/yellow]")
+                            continue
                         if ex_min_bid and min_bid and ex_min_bid == min_bid and ex_rights and ex_rights != "[]":
                             console.print(f"[dim]⏭️  {case_number} (변동 없음 · 캐시 유지)[/dim]")
                             continue
@@ -1991,7 +2002,7 @@ class AuctionCrawler:
                     elif item_cort_code:
                         await asyncio.sleep(random.uniform(1.0, 2.0))
                         try:
-                            raw_detail = await page.evaluate(fetch_js, [api_cs_no, item_cort_code])
+                            raw_detail = await page.evaluate(fetch_js, [api_cs_no, item_cort_code, bi.get('maemul_ser')])
                             if raw_detail and raw_detail.get('error'):
                                 raw_detail = {}
                             elif raw_detail:
@@ -2009,7 +2020,7 @@ class AuctionCrawler:
                                     continue
                                 await asyncio.sleep(random.uniform(1.0, 1.8))
                                 try:
-                                    alt_detail = await page.evaluate(fetch_js, [api_cs_no, alt_code])
+                                    alt_detail = await page.evaluate(fetch_js, [api_cs_no, alt_code, bi.get('maemul_ser')])
                                     if not alt_detail or alt_detail.get('error'):
                                         continue
                                     alt_msg = alt_detail.get('message') or ''
@@ -2036,7 +2047,7 @@ class AuctionCrawler:
                         if _retry_cort:
                             await asyncio.sleep(random.uniform(0.8, 1.4))
                             try:
-                                _retry_det = await page.evaluate(fetch_js, [api_cs_no, _retry_cort])
+                                _retry_det = await page.evaluate(fetch_js, [api_cs_no, _retry_cort, bi.get('maemul_ser')])
                                 if _retry_det and not _retry_det.get('error'):
                                     _msg_r = _retry_det.get('message') or ''
                                     if '차단' not in _msg_r and '비정상' not in _msg_r:
@@ -2053,6 +2064,16 @@ class AuctionCrawler:
                             except Exception:
                                 pass
                             continue
+
+                    # 빈 상세 응답은 저장하지 않는다 (기존 권리·임차인·기일 정보 보존)
+                    if not has_detail(raw_detail):
+                        empty_in_row += 1
+                        console.print(f"[yellow]⚠️ {case_number} 상세 응답 비어 있음 — 저장 생략[/yellow]")
+                        if empty_in_row >= 5:
+                            console.print("[bold red]🚨 빈 응답 5회 연속 — 이 법원 상세 수집 중단[/bold red]")
+                            break
+                        continue
+                    empty_in_row = 0
 
                     # ── 현황조사서(임차인 상세) API 호출 ──
                     raw_curst = {}
@@ -2152,7 +2173,7 @@ class AuctionCrawler:
                         "court_usg_cd": detail_info.get("court_usg_cd", ""),
                         "curst_checked": detail_info.get("curst_checked", 0),
                         "curst_summary": detail_info.get("curst_summary", ""),
-                        "court_name": detail_info.get("court_name", ""),
+                        "court_name": court_of(bi) or detail_info.get("court_name", ""),
                     })
 
                 await browser.close()
@@ -2691,6 +2712,8 @@ async def main():
                         failed_count=item.get('failed_count', 0),
                     )
                     existing_item = db_agent.get_existing_item(item['case_number'])
+                    if existing_item and is_other_court(existing_item.get('court_name'), item.get('court_name')):
+                        continue  # 다른 법원의 동일 사건번호 — 시세 갱신까지 모두 생략
                     is_price_changed = existing_item and existing_item['min_bid'] != item['min_bid']
                     is_tenant_changed = existing_item and (
                         existing_item.get('tenant_registration_date') != item.get('tenant_registration_date') or

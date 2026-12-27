@@ -82,9 +82,9 @@ export interface VillaTradeInfo {
   recent_area_m2: number;
   building_name: string;
   price_gap_vs_min: number;
-  discount_pct_vs_min: number;
+  discount_pct_vs_min: number | null;
   price_gap_vs_win: number;
-  discount_pct_vs_win: number;
+  discount_pct_vs_win: number | null;
   est_jeonse_price: number;
   gap_investment_cash: number;
   nearby_trades: NearbyTrade[];
@@ -3520,12 +3520,14 @@ export default function AuctionsPage() {
                         <div className="bg-white p-2.5 rounded-xl border border-amber-200 shadow-2xs">
                           <span className="text-rose-700 block text-[11px] mb-0.5 font-bold">최저가 대비 마진</span>
                           <span className="font-black text-rose-600 text-sm block">
-                            {selectedDetail.villa_trade_info.discount_pct_vs_min > 0 
+                            {selectedDetail.villa_trade_info.discount_pct_vs_min === null
+                              ? "산정 불가"
+                              : selectedDetail.villa_trade_info.discount_pct_vs_min > 0 
                               ? `-${selectedDetail.villa_trade_info.discount_pct_vs_min}% 할인` 
                               : `+${Math.abs(selectedDetail.villa_trade_info.discount_pct_vs_min)}%`}
                           </span>
                           <span className="text-[10px] text-gray-500 block mt-0.5">
-                            격차 {formatMoney(selectedDetail.villa_trade_info.price_gap_vs_min)}
+                            {selectedDetail.villa_trade_info.discount_pct_vs_min === null ? "선순위 보증금 미상" : <>격차 {formatMoney(selectedDetail.villa_trade_info.price_gap_vs_min)}</>}
                           </span>
                         </div>
 

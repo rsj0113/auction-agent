@@ -123,6 +123,11 @@ export function getBangGongjeInfo(location: string, usage: string): BangGongjeIn
   return { category: 'residential', amount: 25_000_000, regionShort: '기타', regionLabel: '기타 지역 2,500만원' };
 }
 
+/** MCI 방공제 면제를 기본 적용할 수 있는 용도인지 (오피스텔은 제외) */
+export function isMciExemptByDefault(usage: string): boolean {
+  return !(usage || '').includes('오피스텔');
+}
+
 /**
  * 지역별 소액임차보증금(방공제) 기준 금액(원) 반환
  */
@@ -132,7 +137,8 @@ export function getRegionalBangGongje(location: string, usage: string): number {
 
 /**
  * 매각 물건의 예상 실투자금(필요 자기자본)을 원 단위로 산출한다.
- * - 주거용(LTV 70%): 기본 방공제 면제(MCI/MCG 보증보험 ON) → 방공제 0원
+ * - 주거용(LTV 70%): 아파트·빌라 등은 기본 방공제 면제(MCI/MCG 보증보험 ON) → 방공제 0원
+ * - 오피스텔: MCI 면제 기본 OFF → 주택임대차법 기준 방공제 차감
  * - 상가(LTV 60%): 주택용 MCI 비대상 · 실무상 자가사용/신탁 등 기본 방공제 0원 (conservativeBangDeduct=true 시 상가임대차법 차감)
  * - 토지(LTV 60%): 방공제 0원(미적용)
  * - 공매 임대 물건은 null 반환.
@@ -150,7 +156,7 @@ export function estimateQuickEquity(
   const ltv = isNonResidential ? 0.6 : 0.7;
   const appraisalBase = Math.min(basePrice, item.appraisal || basePrice);
 
-  const mciExempt = options?.mciExempt ?? true;
+  const mciExempt = options?.mciExempt ?? isMciExemptByDefault(item.usage);
   const commercialBangDeduct = options?.commercialBangDeduct ?? false;
 
   let appliedBang = 0;
