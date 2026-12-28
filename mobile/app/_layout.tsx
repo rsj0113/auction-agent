@@ -19,6 +19,7 @@ export default function RootLayout() {
           }}
         >
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="resale" options={{ title: '수익률 복기' }} />
           <Stack.Screen
             name="detail/[id]"
             options={{

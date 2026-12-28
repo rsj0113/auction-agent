@@ -1,4 +1,4 @@
-import { FeedItem, MobileFeedData } from '../types/feed';
+import { FeedItem, MobileFeedData, ResaleData } from '../types/feed';
 import { getSupabaseConfig, fetchSupabaseFeedIndex, fetchSupabaseItemDetail } from '../lib/supabase';
 
 const seedFeedData: MobileFeedData = require('../assets/mobile_feed.json');
@@ -120,4 +120,18 @@ export async function fetchItemDetail(
   }
 
   return baseItem ?? null;
+}
+
+/** 낙찰 후 매도 추정 자료. 파일이 없거나 읽지 못하면(네이티브 포함) null */
+export async function fetchResale(): Promise<ResaleData | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  try {
+    const res = await fetch('/data/resale.json', { cache: 'default' });
+    if (!res.ok) return null;
+    const json = (await res.json()) as ResaleData;
+    return Array.isArray(json?.items) ? json : null;
+  } catch (e) {
+    console.warn('[FeedLoader] resale.json load failed:', e);
+    return null;
+  }
 }

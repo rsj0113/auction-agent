@@ -32,6 +32,8 @@ PUBLIC_INDEX_PATH = os.path.join(PUBLIC_DATA_DIR, "feed_index.json")
 PUBLIC_DETAILS_DIR = os.path.join(PUBLIC_DATA_DIR, "details")
 MOBILE_PHOTOS_DIR = os.path.join(BASE_DIR, "mobile", "public", "photos")
 SEED_ITEM_LIMIT = 40
+RESALE_INPUT_PATH = os.path.join(BASE_DIR, "logs", "resale", "resale_top.json")
+RESALE_OUTPUT_PATH = os.path.join(PUBLIC_DATA_DIR, "resale.json")
 PINNED_SEED_CASES = ("2025타경104525", "2025타경478")
 
 
@@ -84,6 +86,65 @@ def resolve_served_photo_url(raw_path: str):
             return f"https://frontend-nine-gules-14.vercel.app/photos/{bn}"
         return None
     return f"https://frontend-nine-gules-14.vercel.app{p}" if p.startswith("/") else p
+
+
+def export_resale(input_path: str = RESALE_INPUT_PATH, output_path: str = RESALE_OUTPUT_PATH) -> int | None:
+    """매도 추적 결과를 앱용 resale.json 으로 내보낸다.
+
+    동·호수·지번·사건번호는 싣지 않고 금액은 만 원 단위로 반올림한다.
+    입력이 없으면 기존 파일을 그대로 둔다.
+    """
+    if not os.path.exists(input_path):
+        return None
+    with open(input_path, encoding="utf-8") as f:
+        data = json.load(f)
+
+    def man(v):
+        return round(v / 10_000) * 10_000
+
+    items = []
+    for i, r in enumerate(sorted(data["items"], key=lambda r: -r["net_return_pct"]), 1):
+        words = r["location"].split()
+        area_words = []
+        for w in words:
+            if re.match(r"^\d", w):
+                break
+            area_words.append(w)
+            if re.search(r"(동|읍|면|리|가)$", w):
+                break
+        if area_words:
+            area_words[0] = re.sub(r"(특별시|광역시|특별자치시|특별자치도|도)$", "", area_words[0])
+        name = re.sub(r"\([^)]*\)?동?|\d+-\d+", "", r.get("complex_name") or "").strip(" ,-")
+        items.append({
+            "id": f"r{i}",
+            "source": r["source"],
+            "region": " ".join(area_words),
+            "complex_name": name or r["usage"].split("/")[-1].strip(),
+            "floor": r["floor"],
+            "area_m2": round(r["area_m2"], 1),
+            "winning_bid": man(r["winning_bid"]),
+            "result_date": r["result_date"][:10],
+            "resale_price": man(r["resale_price"]),
+            "resale_date": r["resale_date"],
+            "holding_days": r["holding_days"],
+            "acquisition_tax": man(r["acquisition_tax"]),
+            "acquisition_tax_rate_pct": r["acquisition_tax_rate_pct"],
+            "transfer_tax": man(r["transfer_tax"]),
+            "transfer_tax_rate": r["transfer_tax_rate"],
+            "net_gain": man(r["net_gain"]),
+            "net_return_pct": r["net_return_pct"],
+            "same_trade_candidates": r["same_trade_candidates"],
+        })
+
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "run_date": data["run_date"],
+            "matched_total": data["matched_total"],
+            "tax_assumptions": data["tax_assumptions"],
+            "items": items,
+        }, f, ensure_ascii=False, separators=(",", ":"))
+    return len(items)
 
 
 def detail_shard_id(case_number: str) -> str:
@@ -2225,6 +2286,10 @@ def main():
     os.makedirs(os.path.dirname(APP_OUTPUT_PATH), exist_ok=True)
     with open(APP_OUTPUT_PATH, "w", encoding="utf-8") as f:
         json.dump(seed_meta, f, ensure_ascii=False, separators=(",", ":"))
+
+    resale_cnt = export_resale()
+    if resale_cnt is not None:
+        print(f"   📈 수익률 복기: {resale_cnt}건 → {RESALE_OUTPUT_PATH}")
 
     idx_kb = round(os.path.getsize(PUBLIC_INDEX_PATH) / 1024, 1)
     seed_kb = round(os.path.getsize(APP_OUTPUT_PATH) / 1024, 1)
