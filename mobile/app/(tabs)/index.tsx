@@ -380,7 +380,7 @@ export default function FeedScreen() {
         if (activeYieldFilter === 'y10' && y < 10) return false;
       }
 
-      // 6단계: 소액 실투자금(자기자본) 필터 (LTV 70%/60% · 기본 MCI 방공제 면제 ON 기준)
+      // 6단계: 소액 실투자금(자기자본) 필터 (LTV 70%/60% · MCI 방공제 면제는 아파트·빌라 ON, 오피스텔 OFF 기준)
       if (activeEquityFilter !== 'all') {
         const eq = estimateQuickEquity(item);
         if (eq === null) return false;
@@ -1998,8 +1998,8 @@ export default function FeedScreen() {
                     <Text style={styles.infoCardBody}>
                       상세 화면의 <Text style={styles.guideStrong}>필요 자기자본 계산기</Text>에서
                       일반 LTV · 생애최초 · 보수적(경매) 조건을 눌러 실제 필요한 현금을 바로 비교해
-                      보세요. <Text style={styles.guideStrong}>주거용</Text>은 MCI·MCG 방공제 면제 ON이
-                      기본이며 토글을 끄면 주택임대차법(서울 5,500만·과밀억제 4,800만·광역시 2,800만·기타 2,500만)이
+                      보세요. <Text style={styles.guideStrong}>아파트·빌라 등 주거용</Text>은 MCI·MCG 방공제 면제 ON이
+                      기본이며(<Text style={styles.guideStrong}>오피스텔</Text>은 OFF) 토글을 끄면 주택임대차법(서울 5,500만·과밀억제 4,800만·광역시 2,800만·기타 2,500만)이
                       차감됩니다. <Text style={styles.guideStrong}>상가</Text>는 기본 0원(보수적 토글 ON 시
                       상가임대차법 서울 2,200만 등 차감), <Text style={styles.guideStrong}>토지</Text>는 미적용입니다.{'\n\n'}
                       또한 <Text style={styles.guideStrong}>법원 원본 데이터</Text> 아코디언에서

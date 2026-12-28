@@ -139,6 +139,24 @@ def fmt_price(val_10k: float) -> str:
     return f"{int(val_10k):,}만원"
 
 
+async def _evaluate_with_retry(page, script: str, args: list, attempts: int = 3):
+    """'Failed to fetch'(네트워크 차단, 또는 첫 접속 실패로 origin 이 다른 경우)는 재접속 후 재시도."""
+    error = ""
+    for attempt in range(attempts):
+        try:
+            return await page.evaluate(script, args)
+        except Exception as e:
+            error = str(e).splitlines()[0]
+            if attempt < attempts - 1:
+                await asyncio.sleep(5 * (attempt + 1))
+                try:
+                    await page.goto(f"{SITE_BASE}/map", wait_until="domcontentloaded", timeout=25000)
+                except Exception:
+                    pass
+    print(f"  ⚠️ 네이버 요청 실패({attempts}회): {error} · 현재 페이지 {page.url[:60]}")
+    return {"error": error}
+
+
 # ─────────────────────────────────────────────────────────────
 # 지역 코드 조회
 # ─────────────────────────────────────────────────────────────
@@ -146,7 +164,7 @@ def fmt_price(val_10k: float) -> str:
 async def lookup_region_code(page, lng: float, lat: float) -> Optional[str]:
     """좌표 → Naver 내부 legalDivisionNumber (EUP 단위)"""
     url = f"{API_BASE}/legalDivision/searchByCoordinate?longitude={lng}&latitude={lat}&type=EUP"
-    result = await page.evaluate(_GET_JS, [url])
+    result = await _evaluate_with_retry(page, _GET_JS, [url])
     if isinstance(result, dict) and not result.get("error"):
         r = result.get("result", result)
         return r.get("legalDivisionNumber") or r.get("sectorLegalDivisionNumber")
@@ -359,7 +377,7 @@ async def fetch_region_articles(
             },
         }
 
-        result = await page.evaluate(_FETCH_JS, [f"{API_BASE}/article/boundedArticles", payload])
+        result = await _evaluate_with_retry(page, _FETCH_JS, [f"{API_BASE}/article/boundedArticles", payload])
 
         if not isinstance(result, dict) or result.get("error"):
             break

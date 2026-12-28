@@ -26,7 +26,7 @@ import { fetchItemDetail } from '../../utils/feedLoader';
 import { formatDDayLabel, formatSaleDateChip, formatShortDateLabel } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, isOnbidItem, isOnbidLease } from '../../utils/sourceBadge';
 import { isFreePreviewCase } from '../../utils/curation';
-import { getBangGongjeInfo, getYieldTierMeta } from '../../utils/investmentMetrics';
+import { getBangGongjeInfo, getYieldTierMeta, isMciExemptByDefault } from '../../utils/investmentMetrics';
 import { didComeFromApp, markReturningFromDetail, setSkipOnboardingAndDefaultCard } from '../../utils/browseState';
 import {
   InviteEntitlement,
@@ -174,7 +174,8 @@ export default function DetailScreen() {
 
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [loanPreset, setLoanPreset] = useState<LoanPreset>('normal');
-  const [mciExempt, setMciExempt] = useState(true); // 주거용 기본값: MCI/MCG 방공제 면제 ON
+  // null = 용도별 기본값 사용 (아파트·빌라 ON, 오피스텔 OFF). 물건이 바뀌면 다시 기본값.
+  const [mciOverride, setMciOverride] = useState<{ id: string; value: boolean } | null>(null);
   const [commercialBangDeduct, setCommercialBangDeduct] = useState(false); // 상가 기본값: 방공제 미차감(0원), 보수적 토글 ON 시 차감
   const [isRawExpanded, setIsRawExpanded] = useState(false);
   const [showFullRawRemarks, setShowFullRawRemarks] = useState(false);
@@ -227,6 +228,8 @@ export default function DetailScreen() {
   }, [caseNumber, baseItem]);
 
   const item = hydratedDetail || baseItem;
+  const mciExempt =
+    mciOverride && mciOverride.id === id ? mciOverride.value : isMciExemptByDefault(item?.usage ?? '');
 
   // 보증금/월세(만원) 입력값 — 인근 시세 매칭 시 자동 프리필, 미매칭 시 참고 입력값 제공
   const defaultDepositMan = useMemo(() => {
@@ -1025,7 +1028,7 @@ export default function DetailScreen() {
               {equityCalc.bangCategory === 'residential' && loanPreset !== 'first_home' && (
                 <TouchableOpacity
                   style={[styles.mciToggleRow, mciExempt && styles.mciToggleRowActive]}
-                  onPress={() => setMciExempt(!mciExempt)}
+                  onPress={() => setMciOverride({ id, value: !mciExempt })}
                   activeOpacity={0.8}
                 >
                   <View style={[styles.mciCheckBox, mciExempt && styles.mciCheckBoxActive]}>
@@ -1112,7 +1115,9 @@ export default function DetailScreen() {
                   </Text>
                 </View>
                 <View style={[styles.calcRow, styles.calcRowLast]}>
-                  <Text style={styles.calcKey}>입찰 당일 보증금 (10%, 수표)</Text>
+                  <Text style={styles.calcKey}>
+                    입찰 당일 보증금 ({Math.round((item.deposit_required / item.min_bid) * 100) || 10}%, 수표)
+                  </Text>
                   <Text style={styles.calcValBold}>{item.deposit_required_str}</Text>
                 </View>
               </View>
@@ -1122,7 +1127,7 @@ export default function DetailScreen() {
                   ? '※ 상가는 주택용 MCI 대상이 아니며 실무상 기본 0원(미차감) 기준입니다. 보수적 차감 토글을 켜면 상가임대차법 기준(서울 2,200만·과밀억제 1,900만·광역시 1,300만·기타 1,000만)이 차감됩니다.'
                   : equityCalc.bangCategory === 'land'
                   ? '※ 토지는 소액임차보증금(방공제) 미적용(0원) 기준이며, 실제 대출 한도는 지목·은행 심사·DSR에 따라 달라질 수 있습니다.'
-                  : '※ 주거용 기본값은 MCI·MCG 보증보험(방공제 면제) ON이며 토글을 끄면 주택임대차법 기준(서울 5,500만·과밀억제 4,800만·광역시 2,800만·기타 2,500만)이 차감됩니다. 오피스텔 등은 은행·상품에 따라 MCI 적용이 제한될 수 있습니다.'}
+                  : '※ 아파트·빌라 등 주거용 기본값은 MCI·MCG 보증보험(방공제 면제) ON(오피스텔은 OFF)이며 토글을 끄면 주택임대차법 기준(서울 5,500만·과밀억제 4,800만·광역시 2,800만·기타 2,500만)이 차감됩니다. 오피스텔은 은행·상품에 따라 MCI 적용 가능 여부가 다르니 확인 후 켜세요.'}
               </Text>
             </View>
 

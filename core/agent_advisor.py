@@ -122,7 +122,7 @@ def search_candidate_items(intent: dict, limit: int = 4) -> List[Dict[str, Any]]
             if res_analysis:
                 d["post_auction_analysis"] = res_analysis
             if d.get("usage") and ("빌라" in d["usage"] or "다세대" in d["usage"] or "연립" in d["usage"]):
-                v_info = get_villa_trade_info(d.get("location", ""), d.get("min_bid", 0), d.get("winning_bid", 0))
+                v_info = get_villa_trade_info(d)
                 if v_info:
                     d["villa_trade_info"] = v_info
             candidates.append(d)
@@ -173,7 +173,7 @@ def search_candidate_items(intent: dict, limit: int = 4) -> List[Dict[str, Any]]
             loc = d.get("location") or ""
             usage = d.get("usage") or ""
             if "빌라" in loc or "다세대" in loc or "연립" in loc or "빌라" in usage or "다세대" in usage:
-                v_info = get_villa_trade_info(loc, d.get("min_bid", 0))
+                v_info = get_villa_trade_info(d)
                 if v_info:
                     d["villa_trade_info"] = v_info
             candidates.append(d)
@@ -359,7 +359,7 @@ def chat_with_agent(user_message: str, chat_history: list = None, case_number: s
             if res_analysis:
                 item_dict["post_auction_analysis"] = res_analysis
         if item_dict.get("usage") and ("빌라" in item_dict["usage"] or "다세대" in item_dict["usage"]):
-            v_info = get_villa_trade_info(item_dict.get("location", ""), item_dict.get("min_bid", 0), item_dict.get("winning_bid", 0))
+            v_info = get_villa_trade_info(item_dict, fetch=True)
             if v_info:
                 item_dict["villa_trade_info"] = v_info
 

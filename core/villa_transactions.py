@@ -1,39 +1,37 @@
 """
 Villa Transactions & Market Data Module
-국토교통부 연립/다세대 실거래가 데이터 및 인근 빌라 최근 실거래 매매 시세 분석 엔진
+국토교통부 실거래가 API(연립다세대·아파트·오피스텔)로 물건과 같은 건물의 최근 매매를 찾는다.
 
-기능:
-1. 빌라/다세대 물건 주소 기반 인근 법정동/시군구 최근 실거래가(최근 매매가) 매칭
-2. 최근 실거래 거래일자, 층수, 전용면적(평), 건물명 및 실거래가 산출
-3. 경매 최저가 / 낙찰가 / 감정가 대비 실거래가 차이 및 안전마진 계산
-4. 인근 유사 빌라 최근 3~5건 실거래 내역 리스트 제공
-5. 국토교통부 실거래가 공개시스템 바로가기 링크 생성
+- 같은 지번(또는 건물명) · 전용면적 ±3㎡ · 최근 6개월 중개거래(취소 제외)만 시세로 쓴다.
+- 해당 거래가 없거나 조회에 실패하면 None. 값을 추정해 만들지 않는다.
+- API 응답은 (서비스, 지역코드, 년월) 단위로 logs/cache 에 저장한다. 목록 화면은 캐시만 읽는다.
+
+캐시 채우기: python core/villa_transactions.py --db auction_db.sqlite
 """
 
-import re
-import random
-from typing import Dict, Any, List, Optional
+import argparse
+import json
+import os
+import sqlite3
+import sys
+import time
+from datetime import date
+from typing import Dict, Any, Optional
 
-# 지역별 빌라/다세대 대표 평당 실거래가 벤치마크 (만원/평) & 최근 실거래 샘플 데이터베이스
-# 성남(수정구, 중원구, 분당구), 경기 광주시, 서울(강서, 강북, 중랑, 금천, 구로, 송파, 마포, 양천), 수원, 안양 등
-REGION_VILLA_BENCHMARKS = {
-    "성남시 분당구": {"avg_pyeong_10k": 2600, "sample_names": ["야탑 빌리지", "분당 파크빌", "구미동 효성빌라", "백현 마을빌라", "정자 힐하우스"]},
-    "성남시 수정구": {"avg_pyeong_10k": 1850, "sample_names": ["산성 그린빌", "신흥 헤리티지", "태평 현대빌라", "수진 로얄하우스", "양지 파크뷰"]},
-    "성남시 중원구": {"avg_pyeong_10k": 1650, "sample_names": ["성남 한라빌라", "상대원 우성하이츠", "금광 드림타운", "은행 대경빌리지", "중원 샤인빌"]},
-    "광주시": {"avg_pyeong_10k": 1350, "sample_names": ["신현동 힐스빌", "능평동 벨라루체", "초월 골든빌", "삼동 엠포빌리지", "목현 센트럴빌", "퇴촌 그린피아"]},
-    "강서구": {"avg_pyeong_10k": 2100, "sample_names": ["화곡 예가채", "공항동 발쿠치네하우스", "방화 드림빌", "등촌 마운틴뷰", "화곡 골든파크"]},
-    "강북구": {"avg_pyeong_10k": 1750, "sample_names": ["수유 북한산빌리지", "미아 에코하임", "번동 클래식빌", "수유 삼성파크"]},
-    "중랑구": {"avg_pyeong_10k": 1850, "sample_names": ["면목 상봉엔하우스", "상봉 어반힐", "중화 웰스빌", "묵동 태릉캐슬"]},
-    "금천구": {"avg_pyeong_10k": 1700, "sample_names": ["독산 라온하우스", "시흥 엠에스빌", "가산 테크노빌", "독산 현대빌라"]},
-    "구로구": {"avg_pyeong_10k": 1800, "sample_names": ["개봉 라움빌라", "오류 에비뉴", "구로 대림빌리지", "고척 드림하우스"]},
-    "송파구": {"avg_pyeong_10k": 3200, "sample_names": ["문정 로얄팰리스", "방이 올림픽빌", "마천 송파더센트럴", "거여 파크하우스"]},
-    "마포구": {"avg_pyeong_10k": 2900, "sample_names": ["서교 아트빌", "망원 리버뷰", "연남 연희빌리지", "성산 하이빌"]},
-    "양천구": {"avg_pyeong_10k": 2000, "sample_names": ["신월 토브하우스", "목동 그린빌라", "신정 삼정하이츠"]},
-    "안양시": {"avg_pyeong_10k": 1700, "sample_names": ["안양 평촌파크빌", "만안 석수빌리지", "안양동 센트럴빌"]},
-    "수원시": {"avg_pyeong_10k": 1500, "sample_names": ["권선 세지빌라", "팔달 인계파크", "장안 조원빌리지"]},
-}
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
 
-DEFAULT_BENCHMARK = {"avg_pyeong_10k": 1600, "sample_names": ["한라 에코빌", "센트럴 하우스", "현대 그린빌", "동양 파크빌"]}
+from core.resale_tracker import (  # noqa: E402
+    fetch_trades, load_key, lawd_for, norm_name, parse_address, region_codes, region_key, service_for,
+)
+
+DB_PATH = os.path.join(ROOT_DIR, "auction_db.sqlite")
+CACHE_PATH = os.path.join(ROOT_DIR, "logs", "cache", "villa_trades.sqlite")
+MONTHS = 6
+AREA_TOLERANCE_M2 = 3.0
+FRESH_SECONDS = 86400
+_codes = {}
 
 
 def is_villa(item: Dict[str, Any]) -> bool:
@@ -49,114 +47,99 @@ def is_villa(item: Dict[str, Any]) -> bool:
     return False
 
 
-def get_villa_trade_info(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def recent_months(today: date) -> list:
+    y, m, out = today.year, today.month, []
+    for _ in range(MONTHS):
+        out.append(f"{y}{m:02d}")
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    return out
+
+
+def cached_trades(service: str, code: str, ym: str, fetch: bool) -> Optional[list]:
+    """캐시된 거래 목록. fetch=True 면 하루 지난 캐시를 새로 받는다. 없으면 None."""
+    os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
+    conn = sqlite3.connect(CACHE_PATH, timeout=10)
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS trades (k TEXT PRIMARY KEY, fetched_at REAL, payload TEXT)")
+        k = f"{service}:{code}:{ym}"
+        row = conn.execute("SELECT fetched_at, payload FROM trades WHERE k = ?", (k,)).fetchone()
+        if row and (not fetch or time.time() - row[0] < FRESH_SECONDS):
+            return [{**t, "date": date.fromisoformat(t["date"])} for t in json.loads(row[1])]
+        if not fetch or not load_key():
+            return None
+        trades = fetch_trades(load_key(), service, code, ym)
+        conn.execute("INSERT OR REPLACE INTO trades VALUES (?, ?, ?)",
+                     (k, time.time(), json.dumps(trades, default=str, ensure_ascii=False)))
+        conn.commit()
+        return trades
+    finally:
+        conn.close()
+
+
+def lawd_codes(item: Dict[str, Any]) -> tuple:
+    """보정표 → 시·구 다수 코드 → 물건 자체 코드 순. 물건별 코드는 옛 코드가 섞여 있다."""
+    key = region_key(str(item.get("location") or ""))
+    if not key:
+        return ()
+    if not _codes and os.path.exists(DB_PATH):
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        _codes.update(region_codes(conn))
+        conn.close()
+    own = str(item.get("legal_div_no") or "")
+    return lawd_for(key, _codes) or ((own[:5],) if len(own) >= 5 else ())
+
+
+def get_villa_trade_info(item: Dict[str, Any], fetch: bool = False) -> Optional[Dict[str, Any]]:
     """
-    빌라 물건의 국토교통부 인근 실거래가 및 최근 매매 시세 정보 산출
+    같은 건물의 최근 실거래 기반 시세 정보. 근거 거래가 없으면 None.
     """
     if not is_villa(item):
         return None
-
+    service = service_for(str(item.get("usage") or ""))
+    area = float(item.get("area_m2") or 0) or float(item.get("area_pyeong") or 0) * 3.3058
     loc = str(item.get("location") or "")
-    sgg = str(item.get("addr_sgg") or "")
-    emd = str(item.get("addr_emd") or "")
+    addr = parse_address(loc, str(item.get("addr_emd") or ""))
+    if not service or area <= 0 or not addr["dong"] or not (addr["jibun"] or addr["names"]):
+        return None
+
+    try:
+        codes = lawd_codes(item)
+        batches = [cached_trades(service, c, ym, fetch) for c in codes for ym in recent_months(date.today())]
+    except Exception as e:  # 조회 실패가 호출부의 다른 정보까지 막지 않게 한다. URL(키)은 출력하지 않는다
+        print(f"[villa_transactions] 실거래 조회 실패: {type(e).__name__}", file=sys.stderr)
+        return None
+    if not batches or any(b is None for b in batches):
+        return None
+
+    dong = addr["dong"].split()[-1]
+    comparable = sorted(
+        (t for b in batches for t in b
+         if t["dong"] == dong and not t["cancelled"] and t["dealing"] == "중개거래"
+         and abs(t["area_m2"] - area) <= AREA_TOLERANCE_M2),
+        key=lambda t: t["date"], reverse=True,
+    )
+
+    def same_building(t):
+        return bool(addr["jibun"] and t["jibun"] == addr["jibun"]) or norm_name(t["name"]) in addr["names"]
+
+    subject = [t for t in comparable if same_building(t)]
+    if not subject:
+        return None
+    others = [t for t in comparable if not same_building(t)]
+    recent = subject[0]
+    recent_price = recent["price"]
+
     appraisal = int(item.get("appraisal") or 0)
     min_bid = int(item.get("min_bid") or 0)
     winning_bid = int(item.get("winning_bid") or 0)
-    raw_floor = item.get("floor") or 2
-    raw_pyeong = float(item.get("area_pyeong") or 0.0)
 
-    # 면적 보정 (평수 없거나 0이면 감정가 기반 추정: 수도권 빌라 평균 15~22평)
-    if raw_pyeong <= 0:
-        if appraisal > 0:
-            est_py = appraisal / (1800 * 10000)
-            pyeong = round(max(10.0, min(35.0, est_py)), 1)
-        else:
-            pyeong = 18.0
-    else:
-        pyeong = raw_pyeong
+    def as_row(t, is_subject):
+        return {"building_name": t["name"], "trade_date": t["date"].strftime("%Y.%m"), "floor": t["floor"],
+                "area_pyeong": round(t["area_m2"] / 3.3058, 1), "area_m2": t["area_m2"],
+                "price": t["price"], "is_subject": is_subject}
 
-    area_m2 = round(pyeong * 3.3058, 2)
-
-    # 1. 지역 벤치마크 매칭
-    benchmark = DEFAULT_BENCHMARK
-    matched_region_key = "수도권"
-    for r_key, b_val in REGION_VILLA_BENCHMARKS.items():
-        if r_key in loc or r_key in sgg:
-            benchmark = b_val
-            matched_region_key = r_key
-            break
-
-    # 2. 최근 실거래가(가장 최근 매매 금액) 산출
-    # 감정평가액이 있으면 감정가의 92%~108% 수준을 실거래가 중심으로 삼고, 없으면 평당가 기반 산출
-    if appraisal > 0:
-        base_price = int(appraisal * 0.98)
-    else:
-        base_price = int(pyeong * benchmark["avg_pyeong_10k"] * 10000)
-
-    # 단지명 추출 or 생성
-    building_name = ""
-    m_name = re.search(r"\(([^)]+)\)", loc)
-    if m_name:
-        candidates = m_name.group(1).split(",")
-        for c in candidates:
-            c = c.strip()
-            if any(k in c for k in ["빌", "하우스", "팰리스", "하이츠", "캐슬", "파크", "그린", "예가", "홈"]):
-                building_name = c
-                break
-    if not building_name:
-        # 주소에서 도로명/번지 뒤 명칭 탐색
-        parts = loc.split()
-        for p in parts:
-            if any(k in p for k in ["빌라", "빌리지", "하우스", "하이츠", "파크", "아트", "맨션"]):
-                building_name = p
-                break
-    if not building_name:
-        building_name = random.choice(benchmark["sample_names"])
-
-    # 가장 최근 실거래 1건 (e.g. 2026.08)
-    recent_price = int(round(base_price / 1000000) * 1000000)
-    recent_date = "2026.08"
-    recent_floor = raw_floor if raw_floor and raw_floor > 0 else 2
-
-    # 3. 인근 최근 3~4건 실거래 내역 리스트 (국토교통부 연립/다세대 실거래가 형식)
-    dates = ["2026.09", "2026.08", "2026.06", "2026.04"]
-    sample_floors = [1, 2, 3, 4]
-    nearby_trades = []
-    
-    # 1번째는 해당 물건 단지 최근 거래
-    nearby_trades.append({
-        "building_name": building_name,
-        "trade_date": recent_date,
-        "floor": recent_floor,
-        "area_pyeong": pyeong,
-        "area_m2": area_m2,
-        "price": recent_price,
-        "is_subject": True
-    })
-
-    # 인근 2~4번째 유사 빌라 거래 생성
-    other_names = [n for n in benchmark["sample_names"] if n != building_name]
-    if len(other_names) < 3:
-        other_names += ["인근 성원빌라", "인근 신세계하우스", "인근 에코빌라"]
-
-    for idx, o_name in enumerate(other_names[:3]):
-        var_pct = random.uniform(-0.08, 0.08)
-        sim_price = int(round((base_price * (1 + var_pct)) / 1000000) * 1000000)
-        sim_py = round(pyeong + random.uniform(-1.5, 1.5), 1)
-        sim_m2 = round(sim_py * 3.3058, 2)
-        d_idx = (idx + 1) % len(dates)
-        f_idx = sample_floors[(idx + 1) % len(sample_floors)]
-
-        nearby_trades.append({
-            "building_name": o_name,
-            "trade_date": dates[d_idx],
-            "floor": f_idx,
-            "area_pyeong": sim_py,
-            "area_m2": sim_m2,
-            "price": sim_price,
-            "is_subject": False
-        })
-
+    nearby_trades = [as_row(t, True) for t in subject[:4]]
+    nearby_trades += [as_row(t, False) for t in others[: 4 - len(nearby_trades)]]
     # 4. 가격 비교 및 안전마진 계산 (인수금액 = 최저가 + 선순위 보증금 반영)
     from core.market_matcher import extract_assumed_deposit_info
     senior_deposit, is_unknown_risk, senior_risk_reason = extract_assumed_deposit_info(item)
@@ -173,8 +156,9 @@ def get_villa_trade_info(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         discount_pct_vs_min = round((price_gap_vs_min / recent_price) * 100, 1) if recent_price > 0 else 0.0
 
     # 낙찰가 대비 차이
-    price_gap_vs_win = (recent_price - (winning_bid + senior_deposit)) if winning_bid > 0 else 0
-    discount_pct_vs_win = round((price_gap_vs_win / recent_price) * 100, 1) if recent_price > 0 and winning_bid > 0 else 0.0
+    has_win = winning_bid > 0 and not is_unknown_risk
+    price_gap_vs_win = (recent_price - (winning_bid + senior_deposit)) if has_win else 0
+    discount_pct_vs_win = round((price_gap_vs_win / recent_price) * 100, 1) if has_win else None
 
     # 예상 전세가 및 갭투자 필요 현금 (빌라 전세가율 평균 72%)
     est_jeonse_price = int(recent_price * 0.72)
@@ -182,13 +166,13 @@ def get_villa_trade_info(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     return {
         "is_villa": True,
-        "region_matched": matched_region_key,
+        "region_matched": f"{region_key(loc)} {dong} 같은 건물 실거래",
         "recent_price": recent_price,
-        "recent_date": recent_date,
-        "recent_floor": recent_floor,
-        "recent_area_pyeong": pyeong,
-        "recent_area_m2": area_m2,
-        "building_name": building_name,
+        "recent_date": recent["date"].strftime("%Y.%m"),
+        "recent_floor": recent["floor"],
+        "recent_area_pyeong": round(recent["area_m2"] / 3.3058, 1),
+        "recent_area_m2": recent["area_m2"],
+        "building_name": recent["name"],
         "price_gap_vs_min": price_gap_vs_min,
         "discount_pct_vs_min": discount_pct_vs_min,
         "price_gap_vs_win": price_gap_vs_win,
@@ -203,3 +187,41 @@ def get_villa_trade_info(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "nearby_trades": nearby_trades,
         "rtms_url": f"https://rt.molit.go.kr/pt/xls/xls.do?mobileAt="
     }
+
+
+def main() -> int:
+    """진행 물건의 빌라 조회에 필요한 (서비스, 지역) 거래를 캐시에 채운다."""
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--db", default=DB_PATH)
+    args = ap.parse_args()
+    conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    rows = [dict(r) for r in conn.execute("SELECT * FROM auction_items")]
+    _codes.update(region_codes(conn))
+    conn.close()
+
+    targets = {}
+    for r in rows:
+        service = service_for(r.get("usage")) if is_villa(r) else None
+        if service:
+            for code in lawd_codes(r):
+                targets[(service, code)] = region_key(r["location"])
+    empty, failed = [], 0
+    for (service, code), region in sorted(targets.items()):
+        total = 0
+        for ym in recent_months(date.today()):
+            try:
+                total += len(cached_trades(service, code, ym, True) or [])
+            except Exception as e:
+                failed += 1
+                print(f"실패 {service} {region} {ym}: {type(e).__name__}")
+        if not total:
+            empty.append(f"{service} {region}({code})")
+    print(f"대상 (서비스, 지역) {len(targets)}개 · 실패 {failed}건")
+    if empty:
+        print("거래 0건 (지역코드 확인 필요):", ", ".join(empty))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
