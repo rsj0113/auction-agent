@@ -5,11 +5,13 @@ set -euo pipefail
 # 이지경매 야간 정기 크롤링 파이프라인
 #
 #   bash crawl_nightly.sh            # 맥북 crontab(매시 정각)용 — 03시에만 실행
-#   bash crawl_nightly.sh --force    # 지금 즉시 실행 + Vercel CLI 폴백 배포
-#   bash crawl_nightly.sh --ci       # GitHub Actions용 — 즉시 실행, Vercel CLI 배포 생략
+#   bash crawl_nightly.sh --force    # 지금 즉시 실행 (발행 없음)
+#   bash crawl_nightly.sh --ci       # GitHub Actions용 — 즉시 실행 + 커밋·푸시
 #
-# 공통: 수도권 크롤링 → 모바일 피드 재생성 → 무결성 가드 → 변경분 커밋·푸시
-#       (푸시되면 Vercel `easy-auction-web` Git 연동이 자동 재배포)
+# 공통: 수도권 크롤링 → 모바일 피드 재생성 → 무결성 가드
+# 발행: GitHub Actions(--ci)만 변경분을 커밋·푸시한다
+#       (푸시되면 Vercel `easy-auction-web` Git 연동이 자동 재배포).
+#       맥 실행은 결과를 로컬에만 남긴다 — 양쪽이 같은 피드를 커밋하면 main 이 갈라진다.
 #
 # CI 환경변수(선택):
 #   AUCTION_PYTHON        python 실행 경로 (기본: 맥북 pyenv 3.11)
@@ -297,6 +299,8 @@ fi
 FEED_CHANGED="$(git status --porcelain mobile/assets/mobile_feed.json mobile/public/data/ mobile/public/photos/ || true)"
 if [[ "$SHRINK_BLOCKED" == "1" ]]; then
     log "[Git] $(date '+%H:%M:%S') CI 축소 가드로 커밋·푸시 생략"
+elif [[ "$CI_MODE" != "1" ]]; then
+    log "[Git] $(date '+%H:%M:%S') 맥 실행 — 커밋·푸시 생략 (피드 발행은 GitHub Actions 전용)"
 elif [[ -n "$FEED_CHANGED" ]]; then
     log "[Git] $(date '+%H:%M:%S') 모바일 피드·사진 변경 감지 → 커밋 및 푸시"
     if [[ "$CI_MODE" == "1" ]]; then
@@ -332,17 +336,6 @@ elif [[ -n "$FEED_CHANGED" ]]; then
     fi
 else
     log "[Git] $(date '+%H:%M:%S') 모바일 피드 변경분 없음 (커밋 스킵)"
-fi
-
-# --force 수동 실행이거나 git push 실패 시 CLI 폴백 배포 (--archive=tgz)
-if [[ "$MODE" == "force" ]]; then
-    export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-    if [[ -s "$NVM_DIR/nvm.sh" ]]; then
-        # shellcheck disable=SC1090
-        source "$NVM_DIR/nvm.sh"
-        nvm use 22 >> "$LOG" 2>&1 || true
-    fi
-    run_step "Vercel 프로덕션 배포" bash -c "cd '$SCRIPT_DIR/mobile' && npx vercel --prod --yes --archive=tgz"
 fi
 
 log "=== $(date '+%Y-%m-%d %H:%M:%S') 완료 (성공 ${OK_STEPS}단계 / 건너뜀 ${SKIP_STEPS}단계 / 경고 ${#FAIL_STEPS[@]}단계: ${FAIL_STEPS[*]:-없음}) ==="
