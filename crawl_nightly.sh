@@ -198,6 +198,16 @@ run_step "법원 사진 백필" "$PYTHON" core/backfill_court_photos.py --crawl-
 
 # 3. 모바일 앱·웹 분리 피드 재생성 + 무결성 가드(최소 1,000건 이상 검증)
 EXPORT_PHASE=1
+# 수익률 복기(resale.json): 발행하는 CI 에서만 다시 뽑는다. 아래 피드 생성이 결과를 내보내며,
+# 조회가 실패하면 결과를 저장하지 않으므로 기존 resale.json 이 유지된다. DB 는 읽기 전용.
+if [[ "$CI_MODE" == "1" ]]; then
+    if [[ -n "${DATA_GO_KR_KEY:-}" ]]; then
+        run_step "수익률 복기" "$PYTHON" core/resale_tracker.py --days 365 --top 100
+    else
+        SKIP_STEPS=$((SKIP_STEPS + 1))
+        log "[건너뜀][수익률 복기] $(date '+%H:%M:%S') DATA_GO_KR_KEY 미설정 — 기존 resale.json 유지"
+    fi
+fi
 run_step "모바일 피드 생성" "$PYTHON" export_mobile_feed.py
 
 FEED_VALID="$("$PYTHON" -c "

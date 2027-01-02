@@ -1307,7 +1307,7 @@ export default function FeedScreen() {
           accessibilityRole="button"
         >
           <Text style={styles.resaleEntryText} numberOfLines={1}>
-            📈 낙찰 후 얼마 남았을까? · 온비드 {resaleCount}건 세후 추정
+            📈 낙찰 후 얼마 남았을까? · {resaleCount}건 세후 추정
           </Text>
           <Text style={styles.resaleEntryArrow}>›</Text>
         </TouchableOpacity>
