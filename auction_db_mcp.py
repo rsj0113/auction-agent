@@ -6,7 +6,7 @@ import sys
 import sqlite3
 from pathlib import Path
 
-DB_PATH = Path("/Users/seonjin/vscode_project/auction_agent/auction_db.sqlite")
+DB_PATH = Path(__file__).resolve().parent / "auction_db.sqlite"
 
 TOOLS = [
     {
@@ -213,6 +213,9 @@ def send(obj: dict):
 
 
 def main():
+    # Windows 기본 인코딩(cp949)이면 한글 요청이 깨지므로 UTF-8로 고정한다
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8")
     for line in sys.stdin:
         line = line.strip()
         if not line:

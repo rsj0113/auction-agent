@@ -6,7 +6,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-WIKI_PATH = Path("/Users/seonjin/vscode_project/wiki/작업일지/auction_agent")
+# wiki 저장소는 이 프로젝트 폴더와 나란히 둔다 (맥·윈도우 공통)
+WIKI_PATH = Path(__file__).resolve().parent.parent / "wiki" / "작업일지" / "auction_agent"
 
 TOOLS = [
     {
@@ -55,6 +56,12 @@ TOOLS = [
 ]
 
 
+def write_entry(path: Path, text: str):
+    # 윈도우에서도 줄바꿈을 LF로 유지한다
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
 def handle_tool(name: str, args: dict) -> str:
     today = datetime.now().strftime("%Y-%m-%d")
 
@@ -74,7 +81,7 @@ def handle_tool(name: str, args: dict) -> str:
     elif name == "write_today":
         content = args.get("content", "")
         path = WIKI_PATH / f"{today}.md"
-        path.write_text(content, encoding="utf-8")
+        write_entry(path, content)
         return f"{today}.md 저장 완료"
 
     elif name == "append_today":
@@ -82,9 +89,9 @@ def handle_tool(name: str, args: dict) -> str:
         path = WIKI_PATH / f"{today}.md"
         if path.exists():
             existing = path.read_text(encoding="utf-8")
-            path.write_text(existing + "\n" + content, encoding="utf-8")
+            write_entry(path, existing + "\n" + content)
         else:
-            path.write_text(content, encoding="utf-8")
+            write_entry(path, content)
         return f"{today}.md 추가 완료"
 
     return f"알 수 없는 도구: {name}"
@@ -96,6 +103,9 @@ def send(obj: dict):
 
 
 def main():
+    # Windows 기본 인코딩(cp949)이면 한글 요청이 깨지므로 UTF-8로 고정한다
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8")
     for line in sys.stdin:
         line = line.strip()
         if not line:
