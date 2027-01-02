@@ -207,3 +207,31 @@ export interface MobileFeedData {
   area_stats_matched_count?: number;
   items: FeedItem[];
 }
+
+export interface ResaleItem {
+  id: string;
+  source: 'onbid' | 'court';
+  region: string;
+  complex_name: string;
+  floor: number;
+  area_m2: number;
+  winning_bid: number;
+  result_date: string;
+  resale_price: number;
+  resale_date: string;
+  holding_days: number;
+  acquisition_tax: number;
+  acquisition_tax_rate_pct: number;
+  transfer_tax: number;
+  transfer_tax_rate: string;
+  net_gain: number;
+  net_return_pct: number;
+  same_trade_candidates: number;
+}
+
+export interface ResaleData {
+  run_date: string;
+  matched_total: number;
+  tax_assumptions: string[];
+  items: ResaleItem[];
+}

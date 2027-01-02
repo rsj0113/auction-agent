@@ -25,6 +25,7 @@ import WebAuctionMap from '../../components/WebAuctionMap';
 import { formatDDayLabel, formatSaleDateChip } from '../../utils/formatDDay';
 import { getSourceBadgeMeta, getSourceType, isOnbidLease } from '../../utils/sourceBadge';
 import { buildCuratedTopItems } from '../../utils/curation';
+import { fetchResale } from '../../utils/feedLoader';
 import {
   VIEW_MODE_STORAGE_KEY,
   saveBrowseState,
@@ -135,6 +136,10 @@ export default function FeedScreen() {
   const [menuVisible, setMenuVisible] = useState(false);
   const [infoModal, setInfoModal] = useState<InfoModalType>(null);
   const [weather, setWeather] = useState<WeatherState | null>(null);
+  const [resaleCount, setResaleCount] = useState(0);
+  useEffect(() => {
+    fetchResale().then((data) => setResaleCount(data?.items.length ?? 0));
+  }, []);
 
   const [activeSourceFilter, setActiveSourceFilter] = useState<SourceFilterType>('sale_all');
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
@@ -1294,6 +1299,20 @@ export default function FeedScreen() {
         </View>
       </View>
 
+      {resaleCount > 0 && (
+        <TouchableOpacity
+          style={styles.resaleEntry}
+          onPress={() => router.push('/resale')}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+        >
+          <Text style={styles.resaleEntryText} numberOfLines={1}>
+            📈 낙찰 후 얼마 남았을까? · 온비드 {resaleCount}건 세후 추정
+          </Text>
+          <Text style={styles.resaleEntryArrow}>›</Text>
+        </TouchableOpacity>
+      )}
+
       {/* 2. 상단 필터 바 ('전체 탐색' & '동네 지도': 검색 + 수익률 구분 + 거래유형 + 용도 + 세부 조건 교차 필터링) */}
       {!isLookbook && (
         <View style={styles.filterBar}>
@@ -2041,6 +2060,19 @@ export default function FeedScreen() {
 }
 
 const styles = StyleSheet.create({
+  resaleEntry: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: 16,
+    marginTop: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: '#111827',
+  },
+  resaleEntryText: { flex: 1, color: '#ffffff', fontSize: 13, fontWeight: '700' },
+  resaleEntryArrow: { color: '#ffffff', fontSize: 18, marginLeft: 8 },
   container: {
     flex: 1,
     backgroundColor: '#f8fafc',
